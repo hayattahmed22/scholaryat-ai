@@ -71,7 +71,7 @@ Add these environment variables (in Vercel: **Settings → Environment Variables
 | --- | --- |
 | `OPENAI_API_KEY` | Your OpenAI API key |
 | `SUPABASE_URL` | Your Supabase project URL, e.g. `https://xxxx.supabase.co` |
-| `SUPABASE_SERVICE_ROLE_KEY` | Supabase service role key (server-only). The anon key also works if the table allows public reads (`SUPABASE_ANON_KEY`). |
+| `SUPABASE_SECRET_KEY` | Supabase secret key (`sb_secret_...`, from **Project Settings → API Keys**). Server-only. Legacy projects can use `SUPABASE_SERVICE_ROLE_KEY` instead. |
 | `OPENAI_MODEL` | Optional, defaults to `gpt-4o-mini` |
 | `SUPABASE_SCHOLARSHIPS_TABLE` | Optional, defaults to `scholarships` |
 

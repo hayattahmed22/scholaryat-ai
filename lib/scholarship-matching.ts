@@ -51,7 +51,8 @@ function getConfig() {
   // Also accepts the variable names Vercel's Supabase integration creates.
   const supabaseUrl = env("SUPABASE_URL", "NEXT_PUBLIC_SUPABASE_URL");
   const supabaseKey = env(
-    "SUPABASE_SERVICE_ROLE_KEY",
+    "SUPABASE_SECRET_KEY", // new-style sb_secret_... key
+    "SUPABASE_SERVICE_ROLE_KEY", // legacy JWT key
     "SUPABASE_KEY",
     "SUPABASE_ANON_KEY",
     "NEXT_PUBLIC_SUPABASE_ANON_KEY"
@@ -60,7 +61,7 @@ function getConfig() {
 
   const missing = [
     !supabaseUrl && "SUPABASE_URL",
-    !supabaseKey && "SUPABASE_SERVICE_ROLE_KEY (or SUPABASE_ANON_KEY)",
+    !supabaseKey && "SUPABASE_SECRET_KEY (or SUPABASE_SERVICE_ROLE_KEY)",
     !openaiKey && "OPENAI_API_KEY",
   ].filter(Boolean);
   if (missing.length > 0) {
@@ -130,16 +131,22 @@ export function buildCalendarLink(title: string, deadline: string | null, link: 
 }
 
 async function loadScholarships(config: ReturnType<typeof getConfig>): Promise<Scholarship[]> {
+  // New-style keys (sb_secret_... / sb_publishable_...) go only in the apikey header.
+  // Legacy keys are JWTs ("eyJ...") and must also be sent as a Bearer token.
+  const headers: Record<string, string> = {
+    apikey: config.supabaseKey,
+    Accept: "application/json",
+  };
+  if (config.supabaseKey.startsWith("eyJ")) {
+    headers.Authorization = `Bearer ${config.supabaseKey}`;
+  }
+
   let res: Response;
   try {
     res = await fetch(
       `${config.supabaseUrl}/rest/v1/${encodeURIComponent(config.table)}?select=*`,
       {
-        headers: {
-          apikey: config.supabaseKey,
-          Authorization: `Bearer ${config.supabaseKey}`,
-          Accept: "application/json",
-        },
+        headers,
         cache: "no-store",
         signal: AbortSignal.timeout(SUPABASE_TIMEOUT_MS),
       }
