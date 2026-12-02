@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { HeroSection } from "@/components/scholarship/hero-section";
 import { FileDropzone } from "@/components/scholarship/file-dropzone";
 import { MatchCard } from "@/components/scholarship/match-card";
@@ -25,12 +25,12 @@ import { Rocket, FileText, Sparkles } from "lucide-react";
 
 interface ScholarshipMatch {
   title: string;
-  amount?: string;
+  amount?: string | null;
   deadline?: string | null;
   reason: string;
-  link?: string;
+  link?: string | null;
   calendar_link?: string;
-  match_score?: number;
+  match_score?: number | null;
 }
 
 export default function ScholarshipMatcher() {
@@ -44,15 +44,27 @@ export default function ScholarshipMatcher() {
   const [error, setError] = useState("");
   const [currentPlan, setCurrentPlan] = useState<PlanType>("free");
   const [showPricing, setShowPricing] = useState(false);
+  const pricingRef = useRef<HTMLDivElement>(null);
+
+  // The pricing section renders above the results, so bring it into view when opened.
+  useEffect(() => {
+    if (showPricing) {
+      pricingRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+    }
+  }, [showPricing]);
+
+  function openPricing() {
+    if (showPricing) {
+      pricingRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+    } else {
+      setShowPricing(true);
+    }
+  }
 
   const planLimit = getPlanLimit(currentPlan);
   const visibleMatches = matches.slice(0, planLimit);
 
-  // FORCE unlock card to show for free users after matches load
-  const lockedCount =
-    currentPlan === "free" && matches.length > 0
-      ? Math.max(5, matches.length - planLimit)
-      : Math.max(0, matches.length - planLimit);
+  const lockedCount = Math.max(0, matches.length - planLimit);
 
   async function findScholarships() {
     setLoading(true);
@@ -79,22 +91,29 @@ ${transcript}
         }),
       });
 
+      const data = await response.json().catch(() => null);
+
       if (!response.ok) {
-        const errorData = await response.json().catch(() => null);
-        console.error("API error details:", errorData);
-        throw new Error(errorData?.error || "failed");
+        throw new Error(data?.error || "Something went wrong. Please try again.");
       }
 
-      const data = await response.json();
+      if (!data || !Array.isArray(data.matches)) {
+        throw new Error("Received an unexpected response. Please try again.");
+      }
 
-      if (!data.matches || !Array.isArray(data.matches)) {
-        throw new Error("invalid");
+      if (data.matches.length === 0) {
+        setError("No matching scholarships found. Try adding more detail to your profile.");
       }
 
       setMatches(data.matches);
     } catch (err) {
-      const message = err instanceof Error ? err.message : "Unknown error";
-      setError(`Could not load matches: ${message}`);
+      const message =
+        err instanceof TypeError
+          ? "Network error. Check your connection and try again."
+          : err instanceof Error
+            ? err.message
+            : "Something went wrong. Please try again.";
+      setError(message);
       console.error("Scholarship matcher error:", err);
     } finally {
       setLoading(false);
@@ -131,13 +150,15 @@ ${transcript}
       <HeroSection />
 
       {showPricing && (
-        <PricingSection
-          currentPlan={currentPlan}
-          onSelectPlan={(plan) => {
-            setCurrentPlan(plan);
-            setShowPricing(false);
-          }}
-        />
+        <div ref={pricingRef} className="scroll-mt-16">
+          <PricingSection
+            currentPlan={currentPlan}
+            onSelectPlan={(plan) => {
+              setCurrentPlan(plan);
+              setShowPricing(false);
+            }}
+          />
+        </div>
       )}
 
       <main className="mx-auto max-w-7xl px-4 pb-20 sm:px-6 lg:px-8">
@@ -275,20 +296,21 @@ ${transcript}
                     <MatchCard
                       key={index}
                       title={match.title}
+                      amount={match.amount || undefined}
                       deadline={match.deadline || undefined}
                       reason={match.reason}
-                      link={match.link}
+                      link={match.link || undefined}
                       calendar_link={match.calendar_link}
                       canAccessCalendar={currentPlan !== "free"}
-                      onUpgradeClick={() => setShowPricing(true)}
-                      score={match.match_score ?? 0}
+                      onUpgradeClick={openPricing}
+                      score={match.match_score ?? undefined}
                     />
                   ))}
 
                   {lockedCount > 0 && (
                     <LockedCard
                       lockedCount={lockedCount}
-                      onUpgrade={() => setShowPricing(true)}
+                      onUpgrade={openPricing}
                     />
                   )}
                 </div>

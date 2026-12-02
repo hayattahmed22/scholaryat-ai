@@ -1,7 +1,16 @@
 "use client";
 
-import { Upload, CheckCircle } from "lucide-react";
+import { useRef, useState, type DragEvent } from "react";
+import { Upload, CheckCircle, AlertCircle } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { Spinner } from "@/components/ui/spinner";
+import { cn } from "@/lib/utils";
+
+// Vercel rejects serverless request bodies above ~4.5 MB.
+const MAX_FILE_BYTES = 4 * 1024 * 1024;
+const ACCEPTED_EXTENSIONS = [".pdf", ".docx", ".txt"];
+
+type Status = "idle" | "reading" | "done" | "error";
 
 interface FileDropzoneProps {
   label: string;
@@ -18,108 +27,103 @@ export function FileDropzone({
   onFileUpload,
   hasContent,
 }: FileDropzoneProps) {
-  async function readPdf(file: File) {
-    const pdfjsLib = await import("pdfjs-dist");
-
-    pdfjsLib.GlobalWorkerOptions.workerSrc = `https://cdnjs.cloudflare.com/ajax/libs/pdf.js/${pdfjsLib.version}/pdf.worker.min.mjs`;
-
-    const arrayBuffer = await file.arrayBuffer();
-    const pdf = await pdfjsLib.getDocument({ data: arrayBuffer }).promise;
-
-    let fullText = "";
-
-    for (let pageNum = 1; pageNum <= pdf.numPages; pageNum++) {
-      const page = await pdf.getPage(pageNum);
-      const textContent = await page.getTextContent();
-
-      const pageText = textContent.items
-        .map((item: any) => item.str)
-        .join(" ");
-
-      fullText += pageText + "\n\n";
-    }
-
-    return fullText.trim();
-  }
-
-  async function readDocx(file: File) {
-    const mammoth = await import("mammoth/mammoth.browser");
-    const arrayBuffer = await file.arrayBuffer();
-
-    const result = await mammoth.extractRawText({ arrayBuffer });
-
-    return result.value.trim();
-  }
+  const inputRef = useRef<HTMLInputElement>(null);
+  const [status, setStatus] = useState<Status>("idle");
+  const [fileName, setFileName] = useState("");
+  const [errorMessage, setErrorMessage] = useState("");
+  const [isDragging, setIsDragging] = useState(false);
 
   async function handleFile(file: File) {
-  onFileUpload(file);
-  onFileContent(`Reading file: ${file.name}...`);
+    const lowerName = file.name.toLowerCase();
+    setFileName(file.name);
+    setErrorMessage("");
 
-  try {
-    const formData = new FormData();
-    formData.append("file", file);
-
-    const res = await fetch("/api/extract-file", {
-      method: "POST",
-      body: formData,
-    });
-
-    const data = await res.json();
-
-    if (!res.ok || !data.text) {
-      throw new Error(data.error || "Could not extract text");
+    if (!ACCEPTED_EXTENSIONS.some((ext) => lowerName.endsWith(ext))) {
+      setStatus("error");
+      setErrorMessage("Unsupported file type. Please upload a PDF, DOCX, or TXT file.");
+      return;
     }
 
-    onFileContent(data.text);
-  } catch (error) {
-    console.error(error);
-    onFileContent(
-      `File uploaded: ${file.name}\n\nCould not extract text from this file. Please paste the text manually.`
-    );
-  }
-}
+    if (file.size > MAX_FILE_BYTES) {
+      setStatus("error");
+      setErrorMessage("File is larger than 4 MB. Please upload a smaller file or paste the text below.");
+      return;
+    }
 
-      if (fileName.endsWith(".pdf")) {
-        const text = await readPdf(file);
+    setStatus("reading");
+    onFileUpload(file);
 
-        if (!text) {
-          onFileContent(
-            `File uploaded: ${file.name}\n\nCould not extract text from this PDF. Please paste the text manually.`
-          );
-          return;
+    try {
+      let text = "";
+
+      if (lowerName.endsWith(".txt")) {
+        text = await file.text();
+      } else {
+        const formData = new FormData();
+        formData.append("file", file);
+
+        const res = await fetch("/api/extract-file", {
+          method: "POST",
+          body: formData,
+        });
+        const data = await res.json().catch(() => null);
+
+        if (!res.ok) {
+          throw new Error(data?.error || "Could not extract text from this file.");
         }
-
-        onFileContent(text);
-        return;
+        text = typeof data?.text === "string" ? data.text : "";
       }
 
-      if (fileName.endsWith(".docx")) {
-        const text = await readDocx(file);
-
-        if (!text) {
-          onFileContent(
-            `File uploaded: ${file.name}\n\nCould not extract text from this DOCX. Please paste the text manually.`
-          );
-          return;
-        }
-
-        onFileContent(text);
-        return;
+      if (!text.trim()) {
+        throw new Error(
+          "No readable text found (scanned PDFs aren't supported). Please paste the text below."
+        );
       }
 
-      onFileContent("Unsupported file type. Please upload PDF, DOCX, or TXT.");
+      onFileContent(text.trim());
+      setStatus("done");
     } catch (error) {
-      console.error("File reading error:", error);
-      onFileContent(
-        `File uploaded: ${file.name}\n\nCould not read this file. Please paste the text manually.`
+      console.error("File extraction error:", error);
+      onFileUpload(null);
+      setStatus("error");
+      setErrorMessage(
+        error instanceof Error ? error.message : "Could not read this file. Please paste the text below."
       );
     }
   }
 
+  function handleDrop(e: DragEvent<HTMLDivElement>) {
+    e.preventDefault();
+    setIsDragging(false);
+    const file = e.dataTransfer.files?.[0];
+    if (file && status !== "reading") handleFile(file);
+  }
+
+  const showSuccess = status === "done" && hasContent;
+
   return (
-    <div className="rounded-2xl border-2 border-dashed border-blue-300 bg-blue-50/50 p-6 text-center">
+    <div
+      onDragOver={(e) => {
+        e.preventDefault();
+        if (!isDragging) setIsDragging(true);
+      }}
+      onDragLeave={() => setIsDragging(false)}
+      onDrop={handleDrop}
+      className={cn(
+        "rounded-2xl border-2 border-dashed p-6 text-center transition-colors",
+        isDragging
+          ? "border-blue-500 bg-blue-100/60"
+          : status === "error"
+            ? "border-red-300 bg-red-50/50"
+            : "border-blue-300 bg-blue-50/50"
+      )}
+    >
       <div className="flex flex-col items-center gap-3">
-        {hasContent ? (
+        {status === "reading" ? (
+          <Spinner className="h-10 w-10 text-blue-600" />
+        ) : status === "error" ? (
+          <AlertCircle className="h-10 w-10 text-red-500" />
+        ) : showSuccess ? (
           <CheckCircle className="h-10 w-10 text-blue-600" />
         ) : (
           <Upload className="h-10 w-10 text-blue-600" />
@@ -127,18 +131,26 @@ export function FileDropzone({
 
         <div>
           <p className="font-semibold text-foreground">
-            {hasContent ? "File uploaded!" : label}
+            {status === "reading"
+              ? `Reading ${fileName}...`
+              : showSuccess
+                ? `${fileName} uploaded`
+                : label}
           </p>
-          <p className="text-sm text-muted-foreground">{description}</p>
+          <p className={cn("text-sm", status === "error" ? "text-red-600" : "text-muted-foreground")}>
+            {status === "error" ? errorMessage : description}
+          </p>
         </div>
 
         <input
-          id={label}
+          ref={inputRef}
           type="file"
-          accept=".pdf,.docx,.txt"
+          accept={ACCEPTED_EXTENSIONS.join(",")}
           className="hidden"
           onChange={(e) => {
             const file = e.target.files?.[0];
+            // Reset so choosing the same file again still fires onChange.
+            e.target.value = "";
             if (file) handleFile(file);
           }}
         />
@@ -146,9 +158,10 @@ export function FileDropzone({
         <Button
           type="button"
           variant="outline"
-          onClick={() => document.getElementById(label)?.click()}
+          disabled={status === "reading"}
+          onClick={() => inputRef.current?.click()}
         >
-          Choose file
+          {showSuccess || status === "error" ? "Choose another file" : "Choose file"}
         </Button>
       </div>
     </div>

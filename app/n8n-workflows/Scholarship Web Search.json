@@ -54,7 +54,7 @@
         "responses": {
           "values": [
             {
-              "content": "=You are Scholaryat, an AI scholarship matching assistant.\n\nMatch the real student profile to the scholarships below.\n\nStudent profile:\n{{ JSON.stringify($json) }}\n\nScholarships:\n{{ JSON.stringify($items(\"Database\").map(item => item.json)) }}\n\nReturn the top 10 best scholarship matches.\n\nRules:\n- ONLY use scholarships from the provided scholarship list.\n- Do NOT invent scholarships.\n- Do NOT invent links.\n- Use the exact link from the database.\n- If deadline, amount, or link is missing, use null.\n- Rank by eligibility fit first, then major/interests fit, then GPA/merit fit.\n- Prefer scholarships with clear deadlines and application links.\n- Return ONLY valid JSON.\n- No markdown.\n- No explanation outside JSON.\n\nJSON format:\n{\n  \"matches\": [\n    {\n      \"title\": \"\",\n      \"match_score\": 0,\n      \"amount\": \"\",\n      \"deadline\": \"\",\n      \"link\": \"\",\n      \"reason\": \"\"\n    }\n  ]\n}"
+              "content": "=You are Scholaryat, an AI scholarship matching assistant.\n\nMatch the real student profile to the scholarships below.\n\nToday is {{ $now.toISODate() }}.\n\nStudent profile (resume + transcript text):\n{{ $('Webhook').first().json.body.pastedText }}\n\nScholarships:\n{{ JSON.stringify($('Code in JavaScript').all().map(item => item.json)) }}\n\nReturn the top 10 best scholarship matches.\n\nRules:\n- ONLY use scholarships from the provided scholarship list.\n- Do NOT invent scholarships.\n- Do NOT invent links.\n- Use the exact link from the database.\n- If deadline, amount, or link is missing, use null.\n- Rank by eligibility fit first, then major/interests fit, then GPA/merit fit.\n- Skip scholarships whose deadline has already passed.\n- Skip scholarships the student is clearly not eligible for (major, GPA, citizenship, level of study).\n- match_score is an integer from 0 to 100.\n- reason is 1-2 sentences that reference specific facts from the student profile.\n- Prefer scholarships with clear deadlines and application links.\n- Return ONLY valid JSON.\n- No markdown.\n- No explanation outside JSON.\n\nJSON format:\n{\n  \"matches\": [\n    {\n      \"title\": \"\",\n      \"match_score\": 0,\n      \"amount\": \"\",\n      \"deadline\": \"\",\n      \"link\": \"\",\n      \"reason\": \"\"\n    }\n  ]\n}"
             }
           ]
         },
@@ -75,13 +75,14 @@
           "id": "MVQOpMe3zvL6OTxb",
           "name": "OpenAI account 2"
         }
-      }
+      },
+      "executeOnce": true
     },
     {
       "parameters": {
         "operation": "getAll",
         "tableId": "scholarships",
-        "limit": 5
+        "returnAll": true
       },
       "type": "n8n-nodes-base.supabase",
       "typeVersion": 1,
@@ -143,7 +144,7 @@
     },
     {
       "parameters": {
-        "jsCode": "const text = $json.output?.[0]?.content?.[0]?.text || \"\";\n\nconst cleaned = text\n  .replace(/```json/g, \"\")\n  .replace(/```/g, \"\")\n  .trim();\n\nconst parsed = JSON.parse(cleaned);\n\nreturn [\n  {\n    json: parsed\n  }\n];"
+        "jsCode": "const text = $json.output?.[0]?.content?.[0]?.text || \"\";\n\n// Strip markdown fences and grab the outermost JSON object.\nconst cleaned = text.replace(/```json/g, \"\").replace(/```/g, \"\").trim();\nconst start = cleaned.indexOf(\"{\");\nconst end = cleaned.lastIndexOf(\"}\");\n\nlet parsed = { matches: [] };\nif (start !== -1 && end > start) {\n  try {\n    parsed = JSON.parse(cleaned.slice(start, end + 1));\n  } catch (e) {\n    parsed = { matches: [] };\n  }\n}\nif (!Array.isArray(parsed.matches)) parsed.matches = [];\n\nreturn [{ json: parsed }];"
       },
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
