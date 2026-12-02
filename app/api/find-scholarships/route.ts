@@ -4,11 +4,12 @@ import {
   MatchingConfigError,
   MatchingServiceError,
 } from "@/lib/scholarship-matching";
+import { hasProfileErrors, PROFILE_MAX_CHARS, validateProfile } from "@/lib/profile-validation";
 
 export const runtime = "nodejs";
 export const maxDuration = 60;
 
-const MAX_TEXT_LENGTH = 30_000;
+const MAX_TEXT_LENGTH = 2 * PROFILE_MAX_CHARS + 100; // both fields at their max, plus labels
 
 // Best-effort per-IP limit so the public endpoint can't burn through OpenAI credits.
 // It's in memory, so each server instance keeps its own count.
@@ -31,6 +32,23 @@ function isRateLimited(ip: string): boolean {
 }
 
 export async function POST(req: Request) {
+  let resume: unknown;
+  let transcript: unknown;
+  try {
+    ({ resume, transcript } = await req.json());
+  } catch {
+    return NextResponse.json({ error: "Invalid request body." }, { status: 400 });
+  }
+
+  // Validate before rate limiting, so fixing a form mistake never uses up searches.
+  const fieldErrors = validateProfile(resume, transcript);
+  if (hasProfileErrors(fieldErrors)) {
+    return NextResponse.json(
+      { error: "Please check your resume and transcript below.", fieldErrors },
+      { status: 400 }
+    );
+  }
+
   const ip = req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "unknown";
   if (isRateLimited(ip)) {
     return NextResponse.json(
@@ -39,22 +57,10 @@ export async function POST(req: Request) {
     );
   }
 
-  let pastedText: unknown;
-  try {
-    ({ pastedText } = await req.json());
-  } catch {
-    return NextResponse.json({ error: "Invalid request body." }, { status: 400 });
-  }
-
-  if (typeof pastedText !== "string" || !pastedText.trim()) {
-    return NextResponse.json(
-      { error: "Please add your resume or transcript first." },
-      { status: 400 }
-    );
-  }
+  const profile = `Resume:\n${String(resume).trim()}\n\nTranscript:\n${String(transcript).trim()}`;
 
   try {
-    const matches = await matchScholarships(pastedText.trim().slice(0, MAX_TEXT_LENGTH));
+    const matches = await matchScholarships(profile.slice(0, MAX_TEXT_LENGTH));
     return NextResponse.json({ matches });
   } catch (err) {
     if (err instanceof MatchingConfigError) {

@@ -22,6 +22,12 @@ import {
 import { Textarea } from "@/components/ui/textarea";
 import { Spinner } from "@/components/ui/spinner";
 import { Rocket, FileText, Sparkles } from "lucide-react";
+import { cn } from "@/lib/utils";
+import {
+  hasProfileErrors,
+  validateProfile,
+  type ProfileErrors,
+} from "@/lib/profile-validation";
 
 interface ScholarshipMatch {
   title: string;
@@ -42,6 +48,7 @@ export default function ScholarshipMatcher() {
   const [loadingStatus, setLoadingStatus] = useState("");
   const [matches, setMatches] = useState<ScholarshipMatch[]>([]);
   const [error, setError] = useState("");
+  const [fieldErrors, setFieldErrors] = useState<ProfileErrors>({});
   const [currentPlan, setCurrentPlan] = useState<PlanType>("free");
   const [showPricing, setShowPricing] = useState(false);
   const pricingRef = useRef<HTMLDivElement>(null);
@@ -66,34 +73,44 @@ export default function ScholarshipMatcher() {
 
   const lockedCount = Math.max(0, matches.length - planLimit);
 
+  function updateResume(text: string) {
+    setResume(text);
+    if (fieldErrors.resume) setFieldErrors((e) => ({ ...e, resume: undefined }));
+  }
+
+  function updateTranscript(text: string) {
+    setTranscript(text);
+    if (fieldErrors.transcript) setFieldErrors((e) => ({ ...e, transcript: undefined }));
+  }
+
   async function findScholarships() {
-    setLoading(true);
     setError("");
+
+    // Both documents are required; check before calling the API.
+    const errors = validateProfile(resume, transcript);
+    setFieldErrors(errors);
+    if (hasProfileErrors(errors)) {
+      setError("Please check your resume and transcript above.");
+      return;
+    }
+
+    setLoading(true);
     setMatches([]);
     setLoadingStatus("Reading your profile...");
 
     try {
-      const combinedText = `
-Resume:
-${resume}
-
-Transcript:
-${transcript}
-`;
-
       const response = await fetch("/api/find-scholarships", {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
         },
-        body: JSON.stringify({
-          pastedText: combinedText,
-        }),
+        body: JSON.stringify({ resume, transcript }),
       });
 
       const data = await response.json().catch(() => null);
 
       if (!response.ok) {
+        if (data?.fieldErrors) setFieldErrors(data.fieldErrors);
         throw new Error(data?.error || "Something went wrong. Please try again.");
       }
 
@@ -120,8 +137,6 @@ ${transcript}
       setLoadingStatus("");
     }
   }
-
-  const isReady = resume.trim().length > 0 || transcript.trim().length > 0;
 
   return (
     <div className="min-h-screen bg-gradient-to-br from-yellow-50/50 via-white to-blue-50/40">
@@ -172,7 +187,7 @@ ${transcript}
                 <div>
                   <CardTitle className="text-xl">Student Profile</CardTitle>
                   <CardDescription>
-                    Upload your documents or paste the content below
+                    Add both your resume and your transcript: upload or paste each one
                   </CardDescription>
                 </div>
               </div>
@@ -180,46 +195,72 @@ ${transcript}
 
             <CardContent className="space-y-6">
               <div className="space-y-3">
-                <label className="text-sm font-medium text-foreground">Resume</label>
+                <label htmlFor="resume-text" className="text-sm font-medium text-foreground">
+                  Resume <span className="text-red-600">*</span>
+                </label>
 
                 <FileDropzone
                   label="Drop your resume here"
                   description="Resume file (PDF, DOCX, or TXT)"
-                  onFileContent={setResume}
+                  onFileContent={updateResume}
                   onFileUpload={setResumeFile}
                   hasContent={!!resume.trim()}
                 />
 
                 <Textarea
+                  id="resume-text"
                   value={resume}
-                  onChange={(e) => setResume(e.target.value)}
+                  onChange={(e) => updateResume(e.target.value)}
                   placeholder="Or paste your resume text here..."
-                  className="min-h-[120px] resize-y bg-white"
+                  aria-invalid={!!fieldErrors.resume}
+                  aria-describedby={fieldErrors.resume ? "resume-error" : undefined}
+                  className={cn(
+                    "min-h-[120px] resize-y bg-white",
+                    fieldErrors.resume && "border-red-400 focus-visible:ring-red-300"
+                  )}
                 />
+                {fieldErrors.resume && (
+                  <p id="resume-error" className="text-sm text-red-600">
+                    {fieldErrors.resume}
+                  </p>
+                )}
               </div>
 
               <div className="space-y-3">
-                <label className="text-sm font-medium text-foreground">Transcript</label>
+                <label htmlFor="transcript-text" className="text-sm font-medium text-foreground">
+                  Transcript <span className="text-red-600">*</span>
+                </label>
 
                 <FileDropzone
                   label="Drop your transcript here"
                   description="Transcript file (PDF, DOCX, or TXT)"
-                  onFileContent={setTranscript}
+                  onFileContent={updateTranscript}
                   onFileUpload={setTranscriptFile}
                   hasContent={!!transcript.trim()}
                 />
 
                 <Textarea
+                  id="transcript-text"
                   value={transcript}
-                  onChange={(e) => setTranscript(e.target.value)}
+                  onChange={(e) => updateTranscript(e.target.value)}
                   placeholder="Or paste your transcript text here..."
-                  className="min-h-[120px] resize-y bg-white"
+                  aria-invalid={!!fieldErrors.transcript}
+                  aria-describedby={fieldErrors.transcript ? "transcript-error" : undefined}
+                  className={cn(
+                    "min-h-[120px] resize-y bg-white",
+                    fieldErrors.transcript && "border-red-400 focus-visible:ring-red-300"
+                  )}
                 />
+                {fieldErrors.transcript && (
+                  <p id="transcript-error" className="text-sm text-red-600">
+                    {fieldErrors.transcript}
+                  </p>
+                )}
               </div>
 
               <Button
                 onClick={findScholarships}
-                disabled={loading || !isReady}
+                disabled={loading}
                 className="w-full gap-2 py-6 text-base font-semibold"
                 size="lg"
               >

@@ -38,11 +38,37 @@ Core functionality is working, but improvements are being made to:
 
 ## 🧠 How It Works
 
-1. User uploads resume + transcript (PDF, DOCX, or TXT)  
+1. User uploads or pastes a resume **and** a transcript (PDF, DOCX, or TXT) – both are required  
 2. Text is extracted on the server (`/api/extract-file`)  
-3. `/api/find-scholarships` loads open scholarships from Supabase and asks an AI model (Gemini, or OpenAI) to rank them against the profile  
-4. Links, amounts, and deadlines come straight from the database, so the AI can't invent them  
-5. Results are displayed in the UI  
+3. The input is validated in the browser and again on the server (see **Data Validation** below)  
+4. `/api/find-scholarships` loads open scholarships from Supabase and asks an AI model (Gemini, or OpenAI) to rank them against the profile  
+5. Links, amounts, and deadlines come straight from the database, so the AI can't invent them  
+6. Results are displayed in the UI  
+
+---
+
+## ✅ Data Validation
+
+Before any matching runs, the student's input is checked. The same rules (`lib/profile-validation.ts`) run in two places:
+
+- **In the browser**, when the student clicks *Find My Scholarships*, so mistakes show up instantly under the right field
+- **On the server** (`/api/find-scholarships`), so the checks can't be skipped by calling the API directly
+
+| Check | Rule | Message shown |
+| --- | --- | --- |
+| Resume present | Required | "Please add your resume: upload a file or paste the text." |
+| Transcript present | Required | "Please add your transcript: upload a file or paste the text." |
+| Enough content | At least 50 characters each | "Your resume/transcript looks too short…" |
+| Not too long | At most 20,000 characters each | "Your resume/transcript is too long…" |
+| Different documents | Transcript can't be identical to the resume | "Your transcript is the same as your resume…" |
+
+File uploads are also checked before extraction:
+
+- **File type:** PDF, DOCX, or TXT only
+- **File size:** 4 MB maximum
+- **Readable text:** scanned, image-only PDFs are rejected with a prompt to paste the text instead
+
+Invalid requests return HTTP `400` with a `fieldErrors` object and never reach the AI model. They also don't count toward the rate limit (10 searches per visitor per 10 minutes).
 
 ---
 
