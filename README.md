@@ -28,7 +28,7 @@ Core functionality is working, but improvements are being made to:
   - Skills
   - Citizenship
 - 🎯 Personalized scholarship matching (basic version)
-- ⚡ Real-time matching via a Next.js API route (Supabase + OpenAI)
+- ⚡ Real-time matching via a Next.js API route (Supabase + Google Gemini)
 - 📅 "Add deadline to calendar" links (Google Calendar)
 - 🔒 Freemium model:
   - Free → 5 scholarships
@@ -40,7 +40,7 @@ Core functionality is working, but improvements are being made to:
 
 1. User uploads resume + transcript (PDF, DOCX, or TXT)  
 2. Text is extracted on the server (`/api/extract-file`)  
-3. `/api/find-scholarships` loads open scholarships from Supabase and asks an OpenAI model to rank them against the profile  
+3. `/api/find-scholarships` loads open scholarships from Supabase and asks an AI model (Gemini, or OpenAI) to rank them against the profile  
 4. Links, amounts, and deadlines come straight from the database, so the AI can't invent them  
 5. Results are displayed in the UI  
 
@@ -55,7 +55,7 @@ Core functionality is working, but improvements are being made to:
 
 ### Backend / Logic
 - Next.js API routes
-- OpenAI (reasoning + matching)
+- Google Gemini (reasoning + matching); OpenAI supported as an alternative
 - n8n (legacy workflows in `app/n8n-workflows/`, no longer required)
 
 ### Database
@@ -69,10 +69,11 @@ Add these environment variables (in Vercel: **Settings → Environment Variables
 
 | Variable | Value |
 | --- | --- |
-| `OPENAI_API_KEY` | Your OpenAI API key |
+| `GEMINI_API_KEY` | Google Gemini API key from [Google AI Studio](https://aistudio.google.com/apikey) (free tier available). Used when set. |
+| `OPENAI_API_KEY` | Alternative to Gemini: an OpenAI API key (used only when `GEMINI_API_KEY` isn't set) |
 | `SUPABASE_URL` | Your Supabase project URL, e.g. `https://xxxx.supabase.co` |
 | `SUPABASE_SECRET_KEY` | Supabase secret key (`sb_secret_...`, from **Project Settings → API Keys**). Server-only. Legacy projects can use `SUPABASE_SERVICE_ROLE_KEY` instead. |
-| `OPENAI_MODEL` | Optional, defaults to `gpt-4o-mini` |
+| `GEMINI_MODEL` / `OPENAI_MODEL` | Optional, default `gemini-3.8-flash` / `gpt-4o-mini` |
 | `SUPABASE_SCHOLARSHIPS_TABLE` | Optional, defaults to `scholarships` |
 
 ```bash

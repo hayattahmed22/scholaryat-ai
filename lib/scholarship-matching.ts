@@ -1,5 +1,5 @@
 // Server-only: matches a student profile to scholarships stored in Supabase,
-// ranked by an OpenAI model. Uses plain fetch, so no SDKs are needed.
+// ranked by Google Gemini (or OpenAI). Uses plain fetch, so no SDKs are needed.
 
 export interface ScholarshipMatch {
   title: string;
@@ -37,7 +37,7 @@ export class MatchingServiceError extends Error {
 const MAX_CANDIDATES = 150; // scholarships sent to the model per request
 const MAX_MATCHES = 20;
 const SUPABASE_TIMEOUT_MS = 15_000;
-const OPENAI_TIMEOUT_MS = 50_000;
+const AI_TIMEOUT_MS = 50_000;
 
 function env(...names: string[]): string | undefined {
   for (const name of names) {
@@ -57,25 +57,46 @@ function getConfig() {
     "SUPABASE_ANON_KEY",
     "NEXT_PUBLIC_SUPABASE_ANON_KEY"
   );
+  // Gemini is used when its key is set; otherwise OpenAI.
+  const geminiKey = env("GEMINI_API_KEY", "GOOGLE_API_KEY");
   const openaiKey = env("OPENAI_API_KEY");
 
   const missing = [
     !supabaseUrl && "SUPABASE_URL",
     !supabaseKey && "SUPABASE_SECRET_KEY (or SUPABASE_SERVICE_ROLE_KEY)",
-    !openaiKey && "OPENAI_API_KEY",
+    !geminiKey && !openaiKey && "GEMINI_API_KEY (or OPENAI_API_KEY)",
   ].filter(Boolean);
   if (missing.length > 0) {
     throw new MatchingConfigError(`Missing environment variables: ${missing.join(", ")}`);
   }
 
+  const ai: AiConfig = geminiKey
+    ? {
+        provider: "gemini",
+        apiKey: geminiKey,
+        model: env("GEMINI_MODEL") ?? "gemini-3.8-flash",
+        baseUrl: (env("GEMINI_BASE_URL") ?? "https://generativelanguage.googleapis.com/v1beta").replace(/\/+$/, ""),
+      }
+    : {
+        provider: "openai",
+        apiKey: openaiKey!,
+        model: env("OPENAI_MODEL") ?? "gpt-4o-mini",
+        baseUrl: (env("OPENAI_BASE_URL") ?? "https://api.openai.com/v1").replace(/\/+$/, ""),
+      };
+
   return {
     supabaseUrl: supabaseUrl!.replace(/\/+$/, ""),
     supabaseKey: supabaseKey!,
     table: env("SUPABASE_SCHOLARSHIPS_TABLE") ?? "scholarships",
-    openaiKey: openaiKey!,
-    openaiModel: env("OPENAI_MODEL") ?? "gpt-4o-mini",
-    openaiBaseUrl: (env("OPENAI_BASE_URL") ?? "https://api.openai.com/v1").replace(/\/+$/, ""),
+    ai,
   };
+}
+
+interface AiConfig {
+  provider: "gemini" | "openai";
+  apiKey: string;
+  model: string;
+  baseUrl: string;
 }
 
 function asText(value: unknown, maxLength = 600): string | null {
@@ -225,11 +246,107 @@ Rules:
 - Respond with JSON only, in this shape:
 {"matches":[{"id":0,"match_score":0,"reason":""}]}`;
 
-async function rankWithOpenAI(
-  config: ReturnType<typeof getConfig>,
+type RankedMatch = { id: number; match_score: number | null; reason: string };
+
+async function postJson(label: string, url: string, headers: Record<string, string>, body: unknown) {
+  let res: Response;
+  try {
+    res = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", ...headers },
+      body: JSON.stringify(body),
+      cache: "no-store",
+      signal: AbortSignal.timeout(AI_TIMEOUT_MS),
+    });
+  } catch (err) {
+    const timedOut = err instanceof Error && err.name === "TimeoutError";
+    throw new MatchingServiceError(
+      `${label} request failed: ${err instanceof Error ? err.message : err}`,
+      timedOut
+        ? "Matching took too long. Please try again."
+        : "Could not reach the AI matching service. Please try again later."
+    );
+  }
+
+  if (!res.ok) {
+    const text = (await res.text()).slice(0, 500);
+    // 429 is either a rate limit (retry soon) or an exhausted quota / no credits.
+    const outOfCredit = /insufficient_quota|billing|credit/i.test(text);
+    throw new MatchingServiceError(
+      `${label} returned ${res.status}: ${text}`,
+      res.status === 429 && !outOfCredit
+        ? "Too many searches right now. Please try again in a minute."
+        : "Scholarship matching is temporarily unavailable. Please try again later."
+    );
+  }
+  return res.json();
+}
+
+// Returns the model's raw text reply (expected to be a JSON object).
+async function callModel(ai: AiConfig, userPrompt: string): Promise<string> {
+  if (ai.provider === "gemini") {
+    const data = await postJson(
+      "Gemini",
+      `${ai.baseUrl}/models/${encodeURIComponent(ai.model)}:generateContent`,
+      { "x-goog-api-key": ai.apiKey },
+      {
+        systemInstruction: { parts: [{ text: SYSTEM_PROMPT }] },
+        contents: [{ role: "user", parts: [{ text: userPrompt }] }],
+        generationConfig: { responseMimeType: "application/json" },
+      }
+    );
+    const blockReason = data?.promptFeedback?.blockReason;
+    if (blockReason) {
+      throw new MatchingServiceError(
+        `Gemini blocked the prompt: ${blockReason}`,
+        "The AI couldn't process this profile. Try removing unusual content and search again."
+      );
+    }
+    const parts: unknown = data?.candidates?.[0]?.content?.parts;
+    // Skip "thought" parts; join the answer text.
+    return Array.isArray(parts)
+      ? parts
+          .filter((p) => p && typeof p === "object" && !(p as { thought?: boolean }).thought)
+          .map((p) => (p as { text?: unknown }).text)
+          .filter((t): t is string => typeof t === "string")
+          .join("")
+      : "";
+  }
+
+  const data = await postJson(
+    "OpenAI",
+    `${ai.baseUrl}/chat/completions`,
+    { Authorization: `Bearer ${ai.apiKey}` },
+    {
+      model: ai.model,
+      response_format: { type: "json_object" },
+      messages: [
+        { role: "system", content: SYSTEM_PROMPT },
+        { role: "user", content: userPrompt },
+      ],
+    }
+  );
+  const content: unknown = data?.choices?.[0]?.message?.content;
+  return typeof content === "string" ? content : "";
+}
+
+function parseJsonObject(text: string): unknown {
+  const cleaned = text.replace(/```(?:json)?/g, "").trim();
+  const start = cleaned.indexOf("{");
+  const end = cleaned.lastIndexOf("}");
+  if (start === -1 || end <= start) return null;
+  try {
+    return JSON.parse(cleaned.slice(start, end + 1));
+  } catch {
+    return null;
+  }
+}
+
+async function rankScholarships(
+  ai: AiConfig,
   profile: string,
   candidates: Scholarship[]
-): Promise<{ id: number; match_score: number | null; reason: string }[]> {
+): Promise<RankedMatch[]> {
   const scholarshipsForModel = candidates.map(({ id, title, amount, deadline, eligibility, description }) => ({
     id,
     title,
@@ -249,58 +366,11 @@ ${profile}
 Scholarships:
 ${JSON.stringify(scholarshipsForModel)}`;
 
-  let res: Response;
-  try {
-    res = await fetch(`${config.openaiBaseUrl}/chat/completions`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${config.openaiKey}`,
-      },
-      body: JSON.stringify({
-        model: config.openaiModel,
-        response_format: { type: "json_object" },
-        messages: [
-          { role: "system", content: SYSTEM_PROMPT },
-          { role: "user", content: userPrompt },
-        ],
-      }),
-      cache: "no-store",
-      signal: AbortSignal.timeout(OPENAI_TIMEOUT_MS),
-    });
-  } catch (err) {
-    const timedOut = err instanceof Error && err.name === "TimeoutError";
-    throw new MatchingServiceError(
-      `OpenAI request failed: ${err instanceof Error ? err.message : err}`,
-      timedOut
-        ? "Matching took too long. Please try again."
-        : "Could not reach the AI matching service. Please try again later."
-    );
-  }
-
-  if (!res.ok) {
-    const body = (await res.text()).slice(0, 300);
-    throw new MatchingServiceError(
-      `OpenAI returned ${res.status}: ${body}`,
-      res.status === 429
-        ? "The AI matching service is busy right now. Please try again in a minute."
-        : "The AI matching service had a problem. Please try again."
-    );
-  }
-
-  const data = await res.json();
-  const content: unknown = data?.choices?.[0]?.message?.content;
-  let parsed: unknown;
-  try {
-    parsed = typeof content === "string" ? JSON.parse(content) : null;
-  } catch {
-    parsed = null;
-  }
-
-  const matches = (parsed as { matches?: unknown } | null)?.matches;
+  const text = await callModel(ai, userPrompt);
+  const matches = (parseJsonObject(text) as { matches?: unknown } | null)?.matches;
   if (!Array.isArray(matches)) {
     throw new MatchingServiceError(
-      `OpenAI response had no matches array: ${String(content).slice(0, 300)}`,
+      `${ai.provider} response had no matches array: ${text.slice(0, 300)}`,
       "The AI returned an unexpected response. Please try again."
     );
   }
@@ -328,7 +398,7 @@ export async function matchScholarships(profile: string): Promise<ScholarshipMat
   if (scholarships.length === 0) return [];
 
   const candidates = pickCandidates(scholarships, profile);
-  const ranked = await rankWithOpenAI(config, profile, candidates);
+  const ranked = await rankScholarships(config.ai, profile, candidates);
 
   const byId = new Map(candidates.map((s) => [s.id, s]));
   const seen = new Set<number>();
