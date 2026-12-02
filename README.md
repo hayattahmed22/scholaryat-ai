@@ -2,7 +2,7 @@
 
 🚀 AI-powered scholarship matching platform that analyzes student resumes and transcripts to deliver **highly personalized scholarship recommendations**.
 
-🌐 **Live Demo:** https://scholaryat-mtzp2qaqa-hxyxt58-5414s-projects.vercel.app/ 
+🌐 **Live Demo:** https://scholaryat-ai.vercel.app/ 
 📂 **GitHub Repo:** https://github.com/hayattahmed22/scholaryat-ai
 
 ---
@@ -28,7 +28,8 @@ Core functionality is working, but improvements are being made to:
   - Skills
   - Citizenship
 - 🎯 Personalized scholarship matching (basic version)
-- ⚡ Real-time matching via n8n workflows
+- ⚡ Real-time matching via a Next.js API route (Supabase + OpenAI)
+- 📅 "Add deadline to calendar" links (Google Calendar)
 - 🔒 Freemium model:
   - Free → 5 scholarships
   - Paid → unlock all matches (UI ready)
@@ -37,10 +38,10 @@ Core functionality is working, but improvements are being made to:
 
 ## 🧠 How It Works
 
-1. User uploads resume + transcript  
-2. Text is extracted and structured  
-3. Data is sent to an AI matching engine (n8n + LLM)  
-4. Scholarships are ranked based on relevance  
+1. User uploads resume + transcript (PDF, DOCX, or TXT)  
+2. Text is extracted on the server (`/api/extract-file`)  
+3. `/api/find-scholarships` loads open scholarships from Supabase and asks an OpenAI model to rank them against the profile  
+4. Links, amounts, and deadlines come straight from the database, so the AI can't invent them  
 5. Results are displayed in the UI  
 
 ---
@@ -53,11 +54,31 @@ Core functionality is working, but improvements are being made to:
 - Tailwind CSS
 
 ### Backend / Logic
-- n8n (automation workflows)
-- OpenAI / LLMs (reasoning + matching)
+- Next.js API routes
+- OpenAI (reasoning + matching)
+- n8n (legacy workflows in `app/n8n-workflows/`, no longer required)
 
 ### Database
-- Supabase (PostgreSQL)
+- Supabase (PostgreSQL), table `scholarships` with `title`, `amount`, `deadline`, `eligibility`, `link`
+
+---
+
+## ⚙️ Setup
+
+Add these environment variables (in Vercel: **Settings → Environment Variables**, then redeploy; locally: a `.env.local` file):
+
+| Variable | Value |
+| --- | --- |
+| `OPENAI_API_KEY` | Your OpenAI API key |
+| `SUPABASE_URL` | Your Supabase project URL, e.g. `https://xxxx.supabase.co` |
+| `SUPABASE_SERVICE_ROLE_KEY` | Supabase service role key (server-only). The anon key also works if the table allows public reads (`SUPABASE_ANON_KEY`). |
+| `OPENAI_MODEL` | Optional, defaults to `gpt-4o-mini` |
+| `SUPABASE_SCHOLARSHIPS_TABLE` | Optional, defaults to `scholarships` |
+
+```bash
+pnpm install
+pnpm dev
+```
 
 ---
 
@@ -76,7 +97,7 @@ Core functionality is working, but improvements are being made to:
 
 ## ⚠️ Current Limitations
 
-- PDF/DOCX parsing not fully automated yet  
+- Scanned (image-only) PDFs can't be read; students need to paste the text  
 - Some matches may still be generic (improving filtering logic)  
 - Dataset still being refined  
 
