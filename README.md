@@ -40,7 +40,7 @@ Core functionality is working, but improvements are being made to:
 3. The input is validated in the browser and again on the server (see **Data Validation** below)  
 4. `/api/find-scholarships` loads open scholarships from Supabase and asks an AI model (Gemini, or OpenAI) to read the student's **GPA and major** and rank the scholarships against the profile, in one call  
 5. GPA and major are verified (see **GPA & Major Check** below). If either is missing, the student is asked for it and no matches are shown yet  
-6. Links, amounts, and deadlines come straight from the database, so the AI can't invent them  
+6. Links, amounts, and deadlines come straight from the database, so the AI can't invent them, and scholarships the student isn't eligible for (scored below 40%) are never shown  
 7. Results are displayed with the GPA and major at the top  
 
 ---

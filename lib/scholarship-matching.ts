@@ -45,6 +45,8 @@ export class MatchingServiceError extends Error {
 
 const MAX_CANDIDATES = 150; // scholarships sent to the model per request
 const MAX_MATCHES = 20;
+// Below this the model is effectively saying "not eligible"; never show those as matches.
+const MIN_MATCH_SCORE = 40;
 const SUPABASE_TIMEOUT_MS = 15_000;
 const AI_TIMEOUT_MS = 50_000;
 const GEMINI_ATTEMPT_TIMEOUT_MS = 25_000;
@@ -263,7 +265,7 @@ First, read the student's GPA and major from their documents:
 
 Then match scholarships:
 - Only use scholarships from the provided list, referenced by their "id".
-- Skip scholarships the student is clearly not eligible for (major, GPA, citizenship, level of study, location, demographics).
+- Leave out every scholarship the student is not eligible for (major, GPA, citizenship, level of study, location, demographics). Do not include them with a low score.
 - Rank by eligibility fit first, then major/interests fit, then GPA/merit fit.
 - match_score is an integer from 0 to 100.
 - reason is 1-2 sentences that cite specific facts from the student's profile.
@@ -539,6 +541,7 @@ export async function matchScholarships(input: StudentInput): Promise<MatchResul
   for (const r of ranked) {
     const s = byId.get(r.id);
     if (!s || seen.has(r.id)) continue; // ignore ids the model made up or repeated
+    if (r.match_score !== null && r.match_score < MIN_MATCH_SCORE) continue; // not eligible
     seen.add(r.id);
     results.push({
       title: s.title,
