@@ -1,6 +1,14 @@
 // Server-only: matches a student profile to scholarships stored in Supabase,
 // ranked by Google Gemini (or OpenAI). Uses plain fetch, so no SDKs are needed.
 
+import {
+  extractFactsFromText,
+  gpaAppearsInText,
+  majorAppearsInText,
+  parseGpa,
+  type ProfileFacts,
+} from "@/lib/profile-facts";
+
 export interface ScholarshipMatch {
   title: string;
   amount: string | null;
@@ -246,15 +254,23 @@ function pickCandidates(scholarships: Scholarship[], profile: string): Scholarsh
 const SYSTEM_PROMPT = `You are Scholaryat, an AI scholarship matching assistant.
 You match a real student's profile (resume and transcript text) to a list of scholarships.
 
-Rules:
+First, read the student's GPA and major from their documents:
+- gpa: the cumulative/overall GPA as a number, exactly as written. If several are listed, use the cumulative one.
+- gpa_scale: the scale it is out of (e.g. 4.0) if written, else null.
+- major: the field of study (or intended major for high school students), using the wording from the documents.
+- Never guess or infer. If a value is not clearly written, use null.
+- If the student confirmed a GPA or major separately, use that value.
+
+Then match scholarships:
 - Only use scholarships from the provided list, referenced by their "id".
 - Skip scholarships the student is clearly not eligible for (major, GPA, citizenship, level of study, location, demographics).
 - Rank by eligibility fit first, then major/interests fit, then GPA/merit fit.
 - match_score is an integer from 0 to 100.
 - reason is 1-2 sentences that cite specific facts from the student's profile.
 - Return at most ${MAX_MATCHES} matches, best first. Return fewer if few are a good fit.
-- Respond with JSON only, in this shape:
-{"matches":[{"id":0,"match_score":0,"reason":""}]}`;
+
+Respond with JSON only, in this shape:
+{"profile":{"gpa":null,"gpa_scale":null,"major":null},"matches":[{"id":0,"match_score":0,"reason":""}]}`;
 
 type RankedMatch = { id: number; match_score: number | null; reason: string };
 
@@ -392,7 +408,7 @@ async function rankScholarships(
   ai: AiConfig,
   profile: string,
   candidates: Scholarship[]
-): Promise<RankedMatch[]> {
+): Promise<{ ranked: RankedMatch[]; facts: ProfileFacts }> {
   const scholarshipsForModel = candidates.map(({ id, title, amount, deadline, eligibility, description }) => ({
     id,
     title,
@@ -413,7 +429,8 @@ Scholarships:
 ${JSON.stringify(scholarshipsForModel)}`;
 
   const text = await callModel(ai, userPrompt);
-  const matches = (parseJsonObject(text) as { matches?: unknown } | null)?.matches;
+  const parsed = parseJsonObject(text) as { matches?: unknown; profile?: unknown } | null;
+  const matches = parsed?.matches;
   if (!Array.isArray(matches)) {
     throw new MatchingServiceError(
       `${ai.provider} response had no matches array: ${text.slice(0, 300)}`,
@@ -421,7 +438,16 @@ ${JSON.stringify(scholarshipsForModel)}`;
     );
   }
 
-  return matches.flatMap((m) => {
+  const p = (parsed?.profile ?? {}) as Record<string, unknown>;
+  const aiGpa = parseGpa(typeof p.gpa === "number" ? p.gpa : asText(p.gpa, 20));
+  const aiScale = Number(p.gpa_scale);
+  const facts: ProfileFacts = {
+    gpa: aiGpa?.gpa ?? null,
+    gpaScale: aiGpa?.scale ?? (Number.isFinite(aiScale) && aiScale > 0 && aiScale <= 5 ? aiScale : null),
+    major: asText(p.major, 60),
+  };
+
+  const ranked = matches.flatMap((m) => {
     if (!m || typeof m !== "object") return [];
     const { id, match_score, reason } = m as Record<string, unknown>;
     const score = Number(match_score);
@@ -436,15 +462,75 @@ ${JSON.stringify(scholarshipsForModel)}`;
       },
     ];
   });
+  return { ranked, facts };
 }
 
-export async function matchScholarships(profile: string): Promise<ScholarshipMatch[]> {
+export interface StudentInput {
+  resume: string;
+  transcript: string;
+  /** Typed by the student when the documents don't state it clearly. */
+  gpa?: string;
+  major?: string;
+}
+
+export type FactSource = "documents" | "student";
+
+export interface ResolvedProfile {
+  gpa: number | null;
+  gpaScale: number | null;
+  major: string | null;
+  gpaSource: FactSource | null;
+  majorSource: FactSource | null;
+}
+
+export interface MatchResult {
+  profile: ResolvedProfile;
+  /** GPA and major are required; when either is missing no matches are returned. */
+  missing: { gpa: boolean; major: boolean };
+  matches: ScholarshipMatch[];
+}
+
+export async function matchScholarships(input: StudentInput): Promise<MatchResult> {
+  const documents = `Resume:\n${input.resume.trim()}\n\nTranscript:\n${input.transcript.trim()}`;
+  const studentGpa = input.gpa?.trim() ? parseGpa(input.gpa) : null;
+  const studentMajor = input.major?.trim() || null;
+
+  const confirmed = [
+    studentGpa && `GPA: ${studentGpa.gpa}${studentGpa.scale ? ` / ${studentGpa.scale}` : ""}`,
+    studentMajor && `Major: ${studentMajor}`,
+  ].filter(Boolean);
+  const profileForModel = confirmed.length
+    ? `${documents}\n\nConfirmed by the student:\n${confirmed.join("\n")}`
+    : documents;
+
   const config = getConfig();
   const scholarships = await loadScholarships(config);
-  if (scholarships.length === 0) return [];
+  const candidates = pickCandidates(scholarships, profileForModel);
+  const { ranked, facts: aiFacts } =
+    candidates.length > 0
+      ? await rankScholarships(config.ai, profileForModel, candidates)
+      : { ranked: [], facts: { gpa: null, gpaScale: null, major: null } };
 
-  const candidates = pickCandidates(scholarships, profile);
-  const ranked = await rankScholarships(config.ai, profile, candidates);
+  // Trust the AI's GPA/major only if they actually appear in the documents;
+  // otherwise fall back to a rule-based reading of the text.
+  const ruleFacts = extractFactsFromText(documents);
+  const aiGpaOk = aiFacts.gpa !== null && gpaAppearsInText(aiFacts.gpa, documents);
+  const aiMajorOk = aiFacts.major !== null && majorAppearsInText(aiFacts.major, documents);
+  const docGpa = aiGpaOk ? aiFacts.gpa : ruleFacts.gpa;
+  const docScale = aiGpaOk ? aiFacts.gpaScale : ruleFacts.gpaScale;
+  const docMajor = aiMajorOk ? aiFacts.major : ruleFacts.major;
+
+  const profile: ResolvedProfile = {
+    gpa: studentGpa?.gpa ?? docGpa,
+    gpaScale: studentGpa ? studentGpa.scale : docScale,
+    major: studentMajor ?? docMajor,
+    gpaSource: studentGpa ? "student" : docGpa !== null ? "documents" : null,
+    majorSource: studentMajor ? "student" : docMajor !== null ? "documents" : null,
+  };
+  const missing = { gpa: profile.gpa === null, major: profile.major === null };
+  if (missing.gpa || missing.major) {
+    return { profile, missing, matches: [] };
+  }
 
   const byId = new Map(candidates.map((s) => [s.id, s]));
   const seen = new Set<number>();
@@ -465,7 +551,8 @@ export async function matchScholarships(profile: string): Promise<ScholarshipMat
     });
   }
 
-  return results
+  const matches = results
     .sort((a, b) => (b.match_score ?? 0) - (a.match_score ?? 0))
     .slice(0, MAX_MATCHES);
+  return { profile, missing, matches };
 }

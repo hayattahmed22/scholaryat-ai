@@ -1,7 +1,6 @@
 "use client";
 
-import { Check, X, Sparkles, Crown, Zap } from "lucide-react";
-import { Button } from "@/components/ui/button";
+import { Check, Minus } from "lucide-react";
 import { cn } from "@/lib/utils";
 
 export type PlanType = "free" | "pro" | "premium";
@@ -18,18 +17,10 @@ const plans = [
     price: "$0",
     period: "forever",
     description: "Get started with basic matching",
-    icon: Zap,
-    features: [
-      "Up to 5 scholarship matches",
-      "Basic AI matching",
-      "View scholarship links",
-    ],
-    disabledFeatures: [
-      "Add Deadline to Calendar",
-      "Deadline reminders",
-    ],
+    features: ["Up to 5 scholarship matches", "GPA and major read from your documents", "Links to every scholarship"],
+    disabledFeatures: ["Add deadline to calendar", "Deadline reminders"],
     matchLimit: 5,
-    buttonText: "Current Plan",
+    buttonText: "Current plan",
     popular: false,
   },
   {
@@ -37,11 +28,10 @@ const plans = [
     name: "Pro",
     price: "$9.99",
     period: "/month",
-    description: "Perfect for serious scholarship hunters",
-    icon: Sparkles,
+    description: "For serious scholarship hunters",
     features: [
       "Up to 15 scholarship matches",
-      "Add Deadline to Calendar",
+      "Add deadline to calendar",
       "Deadline reminders",
       "Better match explanations",
       "Priority matching",
@@ -56,11 +46,10 @@ const plans = [
     name: "Premium",
     price: "$14.99",
     period: "/month",
-    description: "Maximum opportunities unlocked",
-    icon: Crown,
+    description: "Every opportunity, tracked",
     features: [
-      "Up to 30+ scholarship matches",
-      "Add Deadline to Calendar",
+      "30+ scholarship matches",
+      "Add deadline to calendar",
       "Deadline reminders",
       "Application tracking",
       "Early access to new scholarships",
@@ -80,111 +69,71 @@ export function getPlanLimit(plan: PlanType): number {
 
 export function PricingSection({ currentPlan, onSelectPlan }: PricingSectionProps) {
   return (
-    <section className="py-16">
-      <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
-        <div className="text-center">
-          <h2 className="text-3xl font-bold tracking-tight text-foreground sm:text-4xl">
-            Choose Your Plan
-          </h2>
-          <p className="mt-3 text-lg text-muted-foreground">
-            Unlock more scholarship matches and maximize your opportunities
-          </p>
-        </div>
+    <section className="border-b border-rule py-16">
+      <div className="mx-auto max-w-6xl px-5 sm:px-8">
+        <p className="font-mono text-xs uppercase tracking-[0.18em] text-ink-3">Plans</p>
+        <h2 className="mt-3 font-display text-4xl font-medium tracking-tight text-ink">
+          Pick how many matches you want to see
+        </h2>
 
-        <div className="mt-12 grid gap-6 lg:grid-cols-3">
-          {plans.map((plan) => {
-            const Icon = plan.icon;
+        <div className="mt-10 grid gap-5 lg:grid-cols-3">
+          {plans.map((plan, i) => {
             const isCurrentPlan = currentPlan === plan.id;
 
             return (
               <div
                 key={plan.id}
                 className={cn(
-                  "relative rounded-2xl border bg-white p-8 shadow-sm transition-all duration-200",
-                  plan.popular
-                    ? "border-yellow-300 ring-2 ring-yellow-400/20"
-                    : "border-border hover:border-blue-200",
-                  isCurrentPlan && "ring-2 ring-blue-500"
+                  "rise relative flex flex-col rounded-2xl border bg-sheet p-7 transition-shadow",
+                  plan.popular ? "border-ink shadow-[0_24px_50px_-30px_rgba(29,27,22,0.6)]" : "border-rule",
+                  isCurrentPlan && "ring-2 ring-marigold"
                 )}
+                style={{ ["--i" as string]: i }}
               >
                 {plan.popular && (
-                  <div className="absolute -top-4 left-1/2 -translate-x-1/2">
-                    <span className="inline-flex items-center gap-1 rounded-full bg-gradient-to-r from-yellow-400 to-yellow-500 px-4 py-1 text-sm font-semibold text-white shadow-md">
-                      <Sparkles className="h-3.5 w-3.5" />
-                      Most Popular
-                    </span>
-                  </div>
+                  <span className="absolute -top-3 left-7 rounded-full bg-marigold px-3 py-1 font-mono text-[11px] font-medium text-ink">
+                    Most popular
+                  </span>
                 )}
 
-                <div className="flex items-center gap-3">
-                  <div
-                    className={cn(
-                      "rounded-lg p-2",
-                      plan.id === "free"
-                        ? "bg-gray-100"
-                        : plan.id === "pro"
-                          ? "bg-yellow-100"
-                          : "bg-blue-100"
-                    )}
-                  >
-                    <Icon
-                      className={cn(
-                        "h-5 w-5",
-                        plan.id === "free"
-                          ? "text-gray-600"
-                          : plan.id === "pro"
-                            ? "text-yellow-600"
-                            : "text-blue-600"
-                      )}
-                    />
-                  </div>
-                  <h3 className="text-xl font-bold text-foreground">{plan.name}</h3>
+                <h3 className="font-display text-2xl font-medium text-ink">{plan.name}</h3>
+                <p className="mt-1 text-sm text-ink-3">{plan.description}</p>
+
+                <div className="mt-5 flex items-baseline gap-1">
+                  <span className="font-display text-5xl font-medium text-ink">{plan.price}</span>
+                  <span className="font-mono text-sm text-ink-3">{plan.period}</span>
                 </div>
 
-                <div className="mt-4 flex items-baseline gap-1">
-                  <span className="text-4xl font-bold text-foreground">{plan.price}</span>
-                  <span className="text-muted-foreground">{plan.period}</span>
-                </div>
-
-                <p className="mt-2 text-sm text-muted-foreground">{plan.description}</p>
-
-                <ul className="mt-6 space-y-3">
+                <ul className="mt-6 flex-1 space-y-2.5 border-t border-rule pt-5">
                   {plan.features.map((feature) => (
-                    <li key={feature} className="flex items-start gap-2">
-                      <Check
-                        className={cn(
-                          "mt-0.5 h-4 w-4 shrink-0",
-                          plan.id === "free"
-                            ? "text-gray-500"
-                            : plan.id === "pro"
-                              ? "text-yellow-500"
-                              : "text-blue-500"
-                        )}
-                      />
-                      <span className="text-sm text-foreground">{feature}</span>
+                    <li key={feature} className="flex items-start gap-2 text-sm text-ink">
+                      <Check className="mt-0.5 h-4 w-4 shrink-0 text-moss" />
+                      {feature}
                     </li>
                   ))}
-                  {plan.disabledFeatures?.map((feature) => (
-                    <li key={feature} className="flex items-start gap-2">
-                      <X className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground/50" />
-                      <span className="text-sm text-muted-foreground line-through">{feature}</span>
+                  {plan.disabledFeatures.map((feature) => (
+                    <li key={feature} className="flex items-start gap-2 text-sm text-ink-3 line-through">
+                      <Minus className="mt-0.5 h-4 w-4 shrink-0" />
+                      {feature}
                     </li>
                   ))}
                 </ul>
 
-                <Button
+                <button
+                  type="button"
                   onClick={() => onSelectPlan(plan.id)}
                   disabled={isCurrentPlan}
                   className={cn(
-                    "mt-8 w-full",
-                    plan.popular && !isCurrentPlan
-                      ? "bg-gradient-to-r from-yellow-400 to-yellow-500 text-white hover:from-yellow-500 hover:to-yellow-600"
-                      : ""
+                    "mt-7 w-full rounded-full px-5 py-3 text-sm font-medium transition-colors disabled:cursor-default",
+                    isCurrentPlan
+                      ? "border border-rule text-ink-3"
+                      : plan.popular
+                        ? "bg-ink text-sheet hover:bg-ink-2"
+                        : "border border-ink text-ink hover:bg-ink hover:text-sheet"
                   )}
-                  variant={isCurrentPlan ? "outline" : plan.popular ? "default" : "outline"}
                 >
-                  {isCurrentPlan ? "Current Plan" : plan.buttonText}
-                </Button>
+                  {isCurrentPlan ? "Current plan" : plan.buttonText}
+                </button>
               </div>
             );
           })}

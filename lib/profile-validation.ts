@@ -47,3 +47,39 @@ export function validateProfile(resume: unknown, transcript: unknown): ProfileEr
 export function hasProfileErrors(errors: ProfileErrors): boolean {
   return Boolean(errors.resume || errors.transcript);
 }
+
+// ---- GPA and major typed in by the student (used when the documents don't state them)
+
+export interface FactErrors {
+  gpa?: string;
+  major?: string;
+}
+
+export const GPA_ERROR = "Enter your GPA as a number between 0.1 and 5.0, for example 3.6 or 3.6/4.0.";
+export const MAJOR_ERROR = "Enter your major (or intended major), for example Computer Science.";
+
+export function isValidGpaInput(value: unknown): boolean {
+  if (typeof value === "number") return Number.isFinite(value) && value > 0 && value <= 5;
+  if (typeof value !== "string") return false;
+  const m = value.trim().match(/^([0-5](?:\.\d{1,3})?)\s*(?:\/\s*(\d(?:\.\d+)?))?$/);
+  if (!m) return false;
+  const gpa = Number(m[1]);
+  const scale = m[2] ? Number(m[2]) : null;
+  return gpa > 0 && gpa <= 5 && (scale === null || (scale >= gpa && scale <= 5));
+}
+
+export function isValidMajorInput(value: unknown): boolean {
+  if (typeof value !== "string") return false;
+  const major = value.trim();
+  return major.length >= 2 && major.length <= 60 && /[a-z]/i.test(major);
+}
+
+/** Checks only the values the student actually typed; empty means "not provided". */
+export function validateFactInputs(gpa: unknown, major: unknown): FactErrors {
+  const errors: FactErrors = {};
+  const gpaText = typeof gpa === "number" ? String(gpa) : typeof gpa === "string" ? gpa.trim() : "";
+  const majorText = typeof major === "string" ? major.trim() : "";
+  if (gpaText && !isValidGpaInput(gpaText)) errors.gpa = GPA_ERROR;
+  if (majorText && !isValidMajorInput(majorText)) errors.major = MAJOR_ERROR;
+  return errors;
+}

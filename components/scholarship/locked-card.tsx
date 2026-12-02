@@ -1,7 +1,6 @@
 "use client";
 
-import { Lock, Crown } from "lucide-react";
-import { Button } from "@/components/ui/button";
+import { Lock } from "lucide-react";
 
 interface LockedCardProps {
   lockedCount: number;
@@ -10,33 +9,23 @@ interface LockedCardProps {
 
 export function LockedCard({ lockedCount, onUpgrade }: LockedCardProps) {
   return (
-    <div className="relative overflow-hidden rounded-xl border-2 border-dashed border-blue-200 bg-gradient-to-br from-blue-50/50 to-yellow-50/50 p-6 text-center">
-      <div className="absolute inset-0 bg-[radial-gradient(circle_at_50%_0%,rgba(250,204,21,0.1),transparent_50%)]" />
-      
-      <div className="relative">
-        <div className="mx-auto mb-4 flex h-14 w-14 items-center justify-center rounded-full bg-gradient-to-br from-yellow-100 to-blue-100">
-          <Lock className="h-6 w-6 text-blue-600" />
+    <div className="rise relative overflow-hidden rounded-xl border border-dashed border-ink/25 bg-paper p-6">
+      <div aria-hidden="true" className="morph-blob absolute -top-10 -right-10 h-32 w-32 bg-marigold-soft" />
+      <div className="relative flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+        <div>
+          <p className="flex items-center gap-2 font-mono text-xs uppercase tracking-[0.14em] text-ink-3">
+            <Lock className="h-3.5 w-3.5" /> {lockedCount} more {lockedCount === 1 ? "match" : "matches"}
+          </p>
+          <p className="mt-1 font-display text-xl text-ink">See every scholarship you qualify for</p>
+          <p className="mt-1 text-sm text-ink-3">Pro shows up to 15 matches. Premium shows 30 or more.</p>
         </div>
-        
-        <h3 className="text-lg font-semibold text-foreground">
-          {lockedCount} More Scholarship{lockedCount === 1 ? "" : "s"} Available
-        </h3>
-        
-        <p className="mt-2 text-sm text-muted-foreground">
-          Upgrade your plan to unlock all scholarship matches and maximize your funding opportunities.
-        </p>
-        
-        <Button
+        <button
+          type="button"
           onClick={onUpgrade}
-          className="mt-4 gap-2 bg-gradient-to-r from-yellow-400 to-yellow-500 text-white hover:from-yellow-500 hover:to-yellow-600"
+          className="shrink-0 rounded-full bg-ink px-5 py-2.5 text-sm font-medium text-sheet transition-colors hover:bg-ink-2"
         >
-          <Crown className="h-4 w-4" />
-          Unlock All Matches
-        </Button>
-        
-        <p className="mt-3 text-xs text-muted-foreground">
-          Starting at $9.99/month
-        </p>
+          Unlock all matches
+        </button>
       </div>
     </div>
   );

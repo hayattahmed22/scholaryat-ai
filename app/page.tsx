@@ -11,21 +11,23 @@ import {
   type PlanType,
 } from "@/components/scholarship/pricing-section";
 import { LockedCard } from "@/components/scholarship/locked-card";
-import { Button } from "@/components/ui/button";
 import {
-  Card,
-  CardContent,
-  CardHeader,
-  CardTitle,
-  CardDescription,
-} from "@/components/ui/card";
+  ProfileSummary,
+  formatGpa,
+  type StudentProfile,
+} from "@/components/scholarship/profile-summary";
+import { FactsForm } from "@/components/scholarship/facts-form";
+import { SearchButton } from "@/components/scholarship/search-button";
 import { Textarea } from "@/components/ui/textarea";
-import { Spinner } from "@/components/ui/spinner";
-import { Rocket, FileText, Sparkles } from "lucide-react";
 import { cn } from "@/lib/utils";
 import {
+  GPA_ERROR,
+  MAJOR_ERROR,
   hasProfileErrors,
+  isValidGpaInput,
+  isValidMajorInput,
   validateProfile,
+  type FactErrors,
   type ProfileErrors,
 } from "@/lib/profile-validation";
 
@@ -39,19 +41,30 @@ interface ScholarshipMatch {
   match_score?: number | null;
 }
 
+type Needs = { gpa: boolean; major: boolean };
+
 export default function ScholarshipMatcher() {
   const [resume, setResume] = useState("");
   const [transcript, setTranscript] = useState("");
-  const [resumeFile, setResumeFile] = useState<File | null>(null);
-  const [transcriptFile, setTranscriptFile] = useState<File | null>(null);
+  const [, setResumeFile] = useState<File | null>(null);
+  const [, setTranscriptFile] = useState<File | null>(null);
   const [loading, setLoading] = useState(false);
-  const [loadingStatus, setLoadingStatus] = useState("");
   const [matches, setMatches] = useState<ScholarshipMatch[]>([]);
   const [error, setError] = useState("");
   const [fieldErrors, setFieldErrors] = useState<ProfileErrors>({});
+
+  // GPA and major: read from the documents, or typed in when they're unclear.
+  const [profile, setProfile] = useState<StudentProfile | null>(null);
+  const [needs, setNeeds] = useState<Needs | null>(null);
+  const [showFacts, setShowFacts] = useState(false);
+  const [gpaInput, setGpaInput] = useState("");
+  const [majorInput, setMajorInput] = useState("");
+  const [factErrors, setFactErrors] = useState<FactErrors>({});
+
   const [currentPlan, setCurrentPlan] = useState<PlanType>("free");
   const [showPricing, setShowPricing] = useState(false);
   const pricingRef = useRef<HTMLDivElement>(null);
+  const resultsRef = useRef<HTMLElement>(null);
 
   // The pricing section renders above the results, so bring it into view when opened.
   useEffect(() => {
@@ -70,7 +83,6 @@ export default function ScholarshipMatcher() {
 
   const planLimit = getPlanLimit(currentPlan);
   const visibleMatches = matches.slice(0, planLimit);
-
   const lockedCount = Math.max(0, matches.length - planLimit);
 
   function updateResume(text: string) {
@@ -83,34 +95,77 @@ export default function ScholarshipMatcher() {
     if (fieldErrors.transcript) setFieldErrors((e) => ({ ...e, transcript: undefined }));
   }
 
+  function openFactsEditor() {
+    setGpaInput(profile?.gpa != null && profile.gpaSource === "student" ? formatGpa(profile.gpa) : "");
+    setMajorInput(profile?.majorSource === "student" ? (profile.major ?? "") : "");
+    setFactErrors({});
+    setNeeds(null);
+    setShowFacts(true);
+  }
+
+  function checkFactInputs(): FactErrors {
+    const errors: FactErrors = {};
+    const gpa = gpaInput.trim();
+    const major = majorInput.trim();
+    if (needs?.gpa && !gpa) errors.gpa = GPA_ERROR;
+    else if (gpa && !isValidGpaInput(gpa)) errors.gpa = GPA_ERROR;
+    if (needs?.major && !major) errors.major = MAJOR_ERROR;
+    else if (major && !isValidMajorInput(major)) errors.major = MAJOR_ERROR;
+    return errors;
+  }
+
   async function findScholarships() {
     setError("");
 
     // Both documents are required; check before calling the API.
-    const errors = validateProfile(resume, transcript);
-    setFieldErrors(errors);
-    if (hasProfileErrors(errors)) {
-      setError("Please check your resume and transcript above.");
+    const docErrors = validateProfile(resume, transcript);
+    setFieldErrors(docErrors);
+    if (hasProfileErrors(docErrors)) {
+      setError("Please check your resume and transcript.");
+      return;
+    }
+
+    const inputErrors = showFacts ? checkFactInputs() : {};
+    setFactErrors(inputErrors);
+    if (inputErrors.gpa || inputErrors.major) {
+      setError("Please check your GPA and major.");
       return;
     }
 
     setLoading(true);
     setMatches([]);
-    setLoadingStatus("Reading your profile...");
+    resultsRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
 
     try {
       const response = await fetch("/api/find-scholarships", {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({ resume, transcript }),
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          resume,
+          transcript,
+          gpa: showFacts ? gpaInput.trim() || undefined : undefined,
+          major: showFacts ? majorInput.trim() || undefined : undefined,
+        }),
       });
 
       const data = await response.json().catch(() => null);
 
+      if (response.status === 422 && data?.needs) {
+        // GPA or major couldn't be read: show what we found and ask for the rest.
+        setProfile(data.profile ?? null);
+        setNeeds(data.needs);
+        setFactErrors(data.factErrors ?? {});
+        // Only the missing values are asked for; values found in the documents aren't resent.
+        if (!data.needs.gpa) setGpaInput("");
+        if (!data.needs.major) setMajorInput("");
+        setShowFacts(true);
+        setError(data.error);
+        return;
+      }
+
       if (!response.ok) {
         if (data?.fieldErrors) setFieldErrors(data.fieldErrors);
+        if (data?.factErrors) setFactErrors(data.factErrors);
         throw new Error(data?.error || "Something went wrong. Please try again.");
       }
 
@@ -118,11 +173,13 @@ export default function ScholarshipMatcher() {
         throw new Error("Received an unexpected response. Please try again.");
       }
 
-      if (data.matches.length === 0) {
-        setError("No matching scholarships found. Try adding more detail to your profile.");
-      }
-
+      setProfile(data.profile ?? null);
+      setNeeds(null);
+      setShowFacts(false);
       setMatches(data.matches);
+      if (data.matches.length === 0) {
+        setError("No open scholarships fit this profile yet. Try adding more detail.");
+      }
     } catch (err) {
       const message =
         err instanceof TypeError
@@ -134,30 +191,35 @@ export default function ScholarshipMatcher() {
       console.error("Scholarship matcher error:", err);
     } finally {
       setLoading(false);
-      setLoadingStatus("");
     }
   }
 
   return (
-    <div className="min-h-screen bg-gradient-to-br from-yellow-50/50 via-white to-blue-50/40">
-      <nav className="sticky top-0 z-50 border-b border-border/40 bg-white/80 backdrop-blur-lg">
-        <div className="mx-auto flex h-16 max-w-7xl items-center justify-between px-4 sm:px-6 lg:px-8">
-          <div className="flex items-center gap-2">
-            <img src="/logo.png" alt="Scholyat AI" className="h-10 w-10 object-contain" />
-            <span className="text-lg font-bold text-foreground">Scholyat AI</span>
-          </div>
+    <div className="min-h-screen">
+      <nav className="sticky top-0 z-50 border-b border-rule bg-paper/85 backdrop-blur-md">
+        <div className="mx-auto flex h-16 max-w-6xl items-center justify-between px-5 sm:px-8">
+          <a href="#" className="flex items-center gap-2.5">
+            <img src="/logo.png" alt="" className="h-9 w-9 object-contain" />
+            <span className="font-display text-xl font-semibold tracking-tight text-ink">
+              Scholyat
+              <span className="ml-1 align-top font-mono text-[10px] font-medium tracking-wider text-ink-3">AI</span>
+            </span>
+          </a>
 
-          <div className="flex items-center gap-3">
-            <Button variant="ghost" size="sm" onClick={() => setShowPricing(!showPricing)}>
+          <div className="flex items-center gap-2 sm:gap-4">
+            <a href="#match" className="hidden text-sm text-ink-2 hover:text-ink sm:block">
+              Find matches
+            </a>
+            <button
+              type="button"
+              onClick={() => setShowPricing(!showPricing)}
+              className="text-sm text-ink-2 hover:text-ink"
+            >
               Pricing
-            </Button>
-
-            <div className="flex items-center gap-2 rounded-full border border-border bg-muted/50 px-3 py-1">
-              <span className="text-xs text-muted-foreground">Plan:</span>
-              <span className="text-xs font-semibold text-foreground capitalize">
-                {currentPlan}
-              </span>
-            </div>
+            </button>
+            <span className="rounded-full border border-rule bg-sheet px-3 py-1 font-mono text-[11px] text-ink-2">
+              Plan: <span className="font-medium text-ink capitalize">{currentPlan}</span>
+            </span>
           </div>
         </div>
       </nav>
@@ -176,166 +238,141 @@ export default function ScholarshipMatcher() {
         </div>
       )}
 
-      <main className="mx-auto max-w-7xl px-4 pb-20 sm:px-6 lg:px-8">
-        <div className="grid gap-6 lg:grid-cols-2">
-          <Card className="shadow-lg border-0 bg-white/90 backdrop-blur">
-            <CardHeader className="pb-4">
-              <div className="flex items-center gap-3">
-                <div className="rounded-lg bg-yellow-100 p-2">
-                  <FileText className="h-5 w-5 text-yellow-600" />
-                </div>
-                <div>
-                  <CardTitle className="text-xl">Student Profile</CardTitle>
-                  <CardDescription>
-                    Add both your resume and your transcript: upload or paste each one
-                  </CardDescription>
-                </div>
-              </div>
-            </CardHeader>
+      <main id="match" className="mx-auto max-w-6xl scroll-mt-20 px-5 py-14 sm:px-8 lg:py-20">
+        <div className="grid gap-8 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.08fr)] lg:items-start">
+          {/* Documents */}
+          <section aria-labelledby="docs-heading" className="rounded-2xl border border-rule bg-sheet p-6 sm:p-8">
+            <p className="font-mono text-xs uppercase tracking-[0.18em] text-ink-3">Your documents</p>
+            <h2 id="docs-heading" className="mt-2 font-display text-3xl font-medium tracking-tight text-ink">
+              Tell us about you
+            </h2>
+            <p className="mt-2 text-sm text-ink-3">
+              Both are required. Upload a file or paste the text, then check it looks right.
+            </p>
 
-            <CardContent className="space-y-6">
-              <div className="space-y-3">
-                <label htmlFor="resume-text" className="text-sm font-medium text-foreground">
-                  Resume <span className="text-red-600">*</span>
-                </label>
-
+            <div className="mt-8 space-y-8">
+              <DocumentField
+                number="01"
+                id="resume-text"
+                label="Resume"
+                error={fieldErrors.resume}
+              >
                 <FileDropzone
                   label="Drop your resume here"
-                  description="Resume file (PDF, DOCX, or TXT)"
+                  description="PDF, DOCX, or TXT · up to 4 MB"
                   onFileContent={updateResume}
                   onFileUpload={setResumeFile}
                   hasContent={!!resume.trim()}
                 />
-
                 <Textarea
                   id="resume-text"
                   value={resume}
                   onChange={(e) => updateResume(e.target.value)}
-                  placeholder="Or paste your resume text here..."
+                  placeholder="Or paste your resume text here…"
                   aria-invalid={!!fieldErrors.resume}
-                  aria-describedby={fieldErrors.resume ? "resume-error" : undefined}
+                  aria-describedby={fieldErrors.resume ? "resume-text-error" : undefined}
                   className={cn(
-                    "min-h-[120px] resize-y bg-white",
-                    fieldErrors.resume && "border-red-400 focus-visible:ring-red-300"
+                    "min-h-[120px] resize-y rounded-xl border-rule bg-paper/40 text-sm leading-relaxed focus-visible:border-ink focus-visible:ring-0",
+                    fieldErrors.resume && "border-brick"
                   )}
                 />
-                {fieldErrors.resume && (
-                  <p id="resume-error" className="text-sm text-red-600">
-                    {fieldErrors.resume}
-                  </p>
-                )}
-              </div>
+              </DocumentField>
 
-              <div className="space-y-3">
-                <label htmlFor="transcript-text" className="text-sm font-medium text-foreground">
-                  Transcript <span className="text-red-600">*</span>
-                </label>
-
+              <DocumentField
+                number="02"
+                id="transcript-text"
+                label="Transcript"
+                error={fieldErrors.transcript}
+              >
                 <FileDropzone
                   label="Drop your transcript here"
-                  description="Transcript file (PDF, DOCX, or TXT)"
+                  description="PDF, DOCX, or TXT · up to 4 MB"
                   onFileContent={updateTranscript}
                   onFileUpload={setTranscriptFile}
                   hasContent={!!transcript.trim()}
                 />
-
                 <Textarea
                   id="transcript-text"
                   value={transcript}
                   onChange={(e) => updateTranscript(e.target.value)}
-                  placeholder="Or paste your transcript text here..."
+                  placeholder="Or paste your transcript text here…"
                   aria-invalid={!!fieldErrors.transcript}
-                  aria-describedby={fieldErrors.transcript ? "transcript-error" : undefined}
+                  aria-describedby={fieldErrors.transcript ? "transcript-text-error" : undefined}
                   className={cn(
-                    "min-h-[120px] resize-y bg-white",
-                    fieldErrors.transcript && "border-red-400 focus-visible:ring-red-300"
+                    "min-h-[120px] resize-y rounded-xl border-rule bg-paper/40 text-sm leading-relaxed focus-visible:border-ink focus-visible:ring-0",
+                    fieldErrors.transcript && "border-brick"
                   )}
                 />
-                {fieldErrors.transcript && (
-                  <p id="transcript-error" className="text-sm text-red-600">
-                    {fieldErrors.transcript}
-                  </p>
-                )}
-              </div>
+              </DocumentField>
+            </div>
 
-              <Button
-                onClick={findScholarships}
-                disabled={loading}
-                className="w-full gap-2 py-6 text-base font-semibold"
-                size="lg"
-              >
-                {loading ? (
-                  <>
-                    <Spinner className="h-5 w-5" />
-                    {loadingStatus || "Processing..."}
-                  </>
-                ) : (
-                  <>
-                    <Rocket className="h-5 w-5" />
-                    Find My Scholarships
-                  </>
-                )}
-              </Button>
-
+            <div className="mt-9">
+              <SearchButton loading={loading} onClick={findScholarships} />
               {error && (
-                <div className="rounded-lg border border-red-200 bg-red-50 p-4">
-                  <p className="text-sm font-medium text-red-700">{error}</p>
-                </div>
+                <p role="alert" className="rise mt-4 rounded-lg border border-brick/40 bg-brick-soft/40 px-4 py-3 text-sm text-brick">
+                  {error}
+                </p>
               )}
-            </CardContent>
-          </Card>
+            </div>
+          </section>
 
-          <Card className="shadow-lg border-0 bg-white/90 backdrop-blur">
-            <CardHeader className="pb-4">
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-3">
-                  <div className="rounded-lg bg-blue-100 p-2">
-                    <Sparkles className="h-5 w-5 text-blue-600" />
-                  </div>
-
-                  <div>
-                    <CardTitle className="text-xl">Your Matches</CardTitle>
-                    <CardDescription>
-                      {matches.length > 0
-                        ? `Found ${matches.length} scholarship${
-                            matches.length === 1 ? "" : "s"
-                          } for you`
-                        : "Scholarships matched to your profile"}
-                    </CardDescription>
-                  </div>
-                </div>
-
-                {matches.length > 0 && (
-                  <div className="flex items-center gap-2">
-                    <span className="rounded-full bg-yellow-100 px-3 py-1 text-sm font-medium text-yellow-700">
-                      {visibleMatches.length} of {matches.length}
-                    </span>
-
-                    {lockedCount > 0 && (
-                      <span className="rounded-full bg-blue-100 px-2 py-1 text-xs font-medium text-blue-700">
-                        {lockedCount} locked
-                      </span>
-                    )}
-                  </div>
-                )}
+          {/* Results */}
+          <section
+            ref={resultsRef}
+            aria-labelledby="matches-heading"
+            className="scroll-mt-24 rounded-2xl border border-rule bg-sheet/70 p-6 sm:p-8"
+          >
+            <div className="flex items-end justify-between gap-4">
+              <div>
+                <p className="font-mono text-xs uppercase tracking-[0.18em] text-ink-3">Results</p>
+                <h2 id="matches-heading" className="mt-2 font-display text-3xl font-medium tracking-tight text-ink">
+                  Your matches
+                </h2>
               </div>
-            </CardHeader>
+              {matches.length > 0 && (
+                <p className="font-mono text-xs text-ink-3">
+                  <span className="text-ink">{visibleMatches.length}</span> of {matches.length} shown
+                </p>
+              )}
+            </div>
 
-            <CardContent>
+            <div className="mt-6 space-y-4">
+              {profile && !loading && (
+                <ProfileSummary profile={profile} onEdit={!showFacts ? openFactsEditor : undefined} />
+              )}
+
+              {showFacts && !loading && (
+                <FactsForm
+                  needs={needs}
+                  gpa={gpaInput}
+                  major={majorInput}
+                  errors={factErrors}
+                  loading={loading}
+                  onGpaChange={(v) => {
+                    setGpaInput(v);
+                    if (factErrors.gpa) setFactErrors((e) => ({ ...e, gpa: undefined }));
+                  }}
+                  onMajorChange={(v) => {
+                    setMajorInput(v);
+                    if (factErrors.major) setFactErrors((e) => ({ ...e, major: undefined }));
+                  }}
+                  onSubmit={findScholarships}
+                  onCancel={needs ? undefined : () => setShowFacts(false)}
+                  current={{
+                    gpa: profile?.gpa != null && profile.gpaSource === "documents" ? formatGpa(profile.gpa) : undefined,
+                    major: profile?.majorSource === "documents" ? (profile.major ?? undefined) : undefined,
+                  }}
+                />
+              )}
+
               {loading ? (
-                <div className="flex flex-col items-center justify-center py-16">
-                  <Spinner className="h-10 w-10 text-yellow-500" />
-                  <p className="mt-4 text-sm text-muted-foreground">
-                    {loadingStatus || "Finding the best scholarships for you..."}
-                  </p>
-                </div>
-              ) : matches.length === 0 ? (
-                <EmptyState />
-              ) : (
-                <div className="space-y-4">
+                <LoadingCards />
+              ) : visibleMatches.length > 0 ? (
+                <>
                   {visibleMatches.map((match, index) => (
                     <MatchCard
-                      key={index}
+                      key={`${match.title}-${index}`}
+                      rank={index}
                       title={match.title}
                       amount={match.amount || undefined}
                       deadline={match.deadline || undefined}
@@ -347,48 +384,91 @@ export default function ScholarshipMatcher() {
                       score={match.match_score ?? undefined}
                     />
                   ))}
-
-                  {lockedCount > 0 && (
-                    <LockedCard
-                      lockedCount={lockedCount}
-                      onUpgrade={openPricing}
-                    />
-                  )}
-                </div>
+                  {lockedCount > 0 && <LockedCard lockedCount={lockedCount} onUpgrade={openPricing} />}
+                </>
+              ) : (
+                !showFacts && <EmptyState />
               )}
-            </CardContent>
-          </Card>
-        </div>
-
-        <div className="mt-16 text-center">
-          <p className="text-sm text-muted-foreground">
-            Trusted by students at leading universities worldwide
-          </p>
-
-          <div className="mt-6 flex flex-wrap items-center justify-center gap-8 opacity-50 grayscale">
-            <span className="text-lg font-semibold text-muted-foreground">Stanford</span>
-            <span className="text-lg font-semibold text-muted-foreground">MIT</span>
-            <span className="text-lg font-semibold text-muted-foreground">Harvard</span>
-            <span className="text-lg font-semibold text-muted-foreground">Berkeley</span>
-            <span className="text-lg font-semibold text-muted-foreground">Yale</span>
-          </div>
+            </div>
+          </section>
         </div>
       </main>
 
-      <footer className="border-t border-border/40 bg-white/60 backdrop-blur">
-        <div className="mx-auto max-w-7xl px-4 py-8 sm:px-6 lg:px-8">
-          <div className="flex flex-col items-center justify-between gap-4 sm:flex-row">
-            <div className="flex items-center gap-2">
-              <img src="/logo.png" alt="Scholyat AI" className="h-8 w-8 object-contain" />
-              <span className="font-semibold text-foreground">Scholyat AI</span>
-            </div>
-
-            <p className="text-sm text-muted-foreground">
-              © 2026 Scholyat AI. Helping students find their future.
-            </p>
-          </div>
+      <footer className="border-t border-rule">
+        <div className="mx-auto flex max-w-6xl flex-col gap-3 px-5 py-8 text-sm text-ink-3 sm:flex-row sm:items-center sm:justify-between sm:px-8">
+          <p>
+            <span className="font-display text-base text-ink">Scholyat</span> · Helping students find
+            scholarships they actually qualify for.
+          </p>
+          <p className="font-mono text-xs">
+            Built by{" "}
+            <a
+              href="https://github.com/hayattahmed22/scholaryat-ai"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="text-ink underline decoration-marigold decoration-2 underline-offset-4 hover:decoration-ink"
+            >
+              Hayat Ahmed
+            </a>{" "}
+            · © 2026
+          </p>
         </div>
       </footer>
+    </div>
+  );
+}
+
+function DocumentField({
+  number,
+  id,
+  label,
+  error,
+  children,
+}: {
+  number: string;
+  id: string;
+  label: string;
+  error?: string;
+  children: React.ReactNode;
+}) {
+  return (
+    <div>
+      <div className="mb-3 flex items-baseline gap-3">
+        <span className="font-mono text-xs text-marigold-deep">{number}</span>
+        <label htmlFor={id} className="font-medium text-ink">
+          {label} <span className="text-brick">*</span>
+        </label>
+      </div>
+      <div className="space-y-3">{children}</div>
+      {error && (
+        <p id={`${id}-error`} className="rise mt-2 text-sm text-brick">
+          {error}
+        </p>
+      )}
+    </div>
+  );
+}
+
+function LoadingCards() {
+  return (
+    <div className="space-y-4" aria-hidden="true">
+      {[0, 1, 2].map((i) => (
+        <div
+          key={i}
+          className="rise relative overflow-hidden rounded-xl border border-rule bg-sheet p-5"
+          style={{ ["--i" as string]: i }}
+        >
+          <div className="flex items-start gap-4">
+            <div className="flex-1 space-y-2.5">
+              <div className="h-2.5 w-12 rounded bg-paper-deep" />
+              <div className="h-5 w-3/4 rounded bg-paper-deep" />
+              <div className="h-3 w-1/2 rounded bg-paper-deep" />
+            </div>
+            <div className="morph-blob h-11 w-11 bg-marigold-soft" />
+          </div>
+          <span className="sweep pointer-events-none absolute inset-y-0 left-0 w-1/3 bg-gradient-to-r from-transparent via-sheet/70 to-transparent" />
+        </div>
+      ))}
     </div>
   );
 }

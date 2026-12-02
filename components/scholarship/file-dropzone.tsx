@@ -1,7 +1,7 @@
 "use client";
 
 import { useRef, useState, type DragEvent } from "react";
-import { Upload, CheckCircle, AlertCircle } from "lucide-react";
+import { Upload, Check, AlertCircle } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { cn } from "@/lib/utils";
@@ -100,6 +100,8 @@ export function FileDropzone({
   }
 
   const showSuccess = status === "done" && hasContent;
+  // The drop area collapses ("morphs") into a compact file bar once a file is read.
+  const compact = showSuccess || status === "reading";
 
   return (
     <div
@@ -110,35 +112,71 @@ export function FileDropzone({
       onDragLeave={() => setIsDragging(false)}
       onDrop={handleDrop}
       className={cn(
-        "rounded-2xl border-2 border-dashed p-6 text-center transition-colors",
+        "relative overflow-hidden border transition-all duration-500 ease-[cubic-bezier(.2,.8,.2,1)]",
+        compact
+          ? "rounded-xl border-solid px-4 py-3"
+          : "rounded-2xl border-2 border-dashed px-6 py-7",
         isDragging
-          ? "border-blue-500 bg-blue-100/60"
+          ? "scale-[1.015] border-marigold-deep bg-marigold-soft/60"
           : status === "error"
-            ? "border-red-300 bg-red-50/50"
-            : "border-blue-300 bg-blue-50/50"
+            ? "border-brick/60 bg-brick-soft/40"
+            : showSuccess
+              ? "border-moss/40 bg-moss-soft/50"
+              : "border-rule bg-paper/60 hover:border-ink/40"
       )}
     >
-      <div className="flex flex-col items-center gap-3">
-        {status === "reading" ? (
-          <Spinner className="h-10 w-10 text-blue-600" />
-        ) : status === "error" ? (
-          <AlertCircle className="h-10 w-10 text-red-500" />
-        ) : showSuccess ? (
-          <CheckCircle className="h-10 w-10 text-blue-600" />
-        ) : (
-          <Upload className="h-10 w-10 text-blue-600" />
-        )}
+      {status === "reading" && (
+        <span className="sweep pointer-events-none absolute inset-y-0 left-0 w-1/3 bg-marigold-soft/70" />
+      )}
 
-        <div>
-          <p className="font-semibold text-foreground">
-            {status === "reading"
-              ? `Reading ${fileName}...`
+      <div
+        className={cn(
+          "relative flex gap-3 transition-all duration-500",
+          compact ? "flex-row items-center text-left" : "flex-col items-center text-center"
+        )}
+      >
+        <span
+          className={cn(
+            "flex shrink-0 items-center justify-center transition-all duration-500",
+            compact ? "h-9 w-9 rounded-lg" : "morph-blob h-14 w-14",
+            status === "error"
+              ? "bg-brick-soft text-brick"
               : showSuccess
-                ? `${fileName} uploaded`
+                ? "bg-moss text-sheet"
+                : "bg-marigold-soft text-ink"
+          )}
+        >
+          {status === "reading" ? (
+            <Spinner className="h-4 w-4" />
+          ) : status === "error" ? (
+            <AlertCircle className="h-5 w-5" />
+          ) : showSuccess ? (
+            <Check className="h-4 w-4" strokeWidth={3} />
+          ) : (
+            <Upload className="h-5 w-5" />
+          )}
+        </span>
+
+        <div className="min-w-0 flex-1">
+          <p className={cn("truncate font-medium text-ink", !compact && "text-base")}>
+            {status === "reading"
+              ? `Reading ${fileName}…`
+              : showSuccess
+                ? fileName
                 : label}
           </p>
-          <p className={cn("text-sm", status === "error" ? "text-red-600" : "text-muted-foreground")}>
-            {status === "error" ? errorMessage : description}
+          <p
+            className={cn(
+              "text-sm",
+              status === "error" ? "text-brick" : "text-ink-3",
+              compact && "font-mono text-xs"
+            )}
+          >
+            {status === "error"
+              ? errorMessage
+              : showSuccess
+                ? "Text extracted. Check it below."
+                : description}
           </p>
         </div>
 
@@ -158,10 +196,12 @@ export function FileDropzone({
         <Button
           type="button"
           variant="outline"
+          size={compact ? "sm" : "default"}
           disabled={status === "reading"}
           onClick={() => inputRef.current?.click()}
+          className="rounded-full border-ink/20 bg-sheet"
         >
-          {showSuccess || status === "error" ? "Choose another file" : "Choose file"}
+          {showSuccess ? "Replace" : status === "error" ? "Choose another file" : "Choose file"}
         </Button>
       </div>
     </div>

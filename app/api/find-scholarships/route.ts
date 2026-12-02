@@ -4,14 +4,17 @@ import {
   MatchingConfigError,
   MatchingServiceError,
 } from "@/lib/scholarship-matching";
-import { hasProfileErrors, PROFILE_MAX_CHARS, validateProfile } from "@/lib/profile-validation";
+import {
+  hasProfileErrors,
+  validateFactInputs,
+  validateProfile,
+  type FactErrors,
+} from "@/lib/profile-validation";
 
 export const runtime = "nodejs";
 export const maxDuration = 60;
 
-const MAX_TEXT_LENGTH = 2 * PROFILE_MAX_CHARS + 100; // both fields at their max, plus labels
-
-// Best-effort per-IP limit so the public endpoint can't burn through OpenAI credits.
+// Best-effort per-IP limit so the public endpoint can't burn through AI quota.
 // It's in memory, so each server instance keeps its own count.
 const RATE_LIMIT = 10;
 const RATE_WINDOW_MS = 10 * 60 * 1000;
@@ -31,20 +34,30 @@ function isRateLimited(ip: string): boolean {
   return entry.count > RATE_LIMIT;
 }
 
+const asString = (value: unknown) =>
+  typeof value === "string" ? value.trim() : typeof value === "number" ? String(value) : "";
+
 export async function POST(req: Request) {
-  let resume: unknown;
-  let transcript: unknown;
+  let body: Record<string, unknown>;
   try {
-    ({ resume, transcript } = await req.json());
+    body = await req.json();
   } catch {
     return NextResponse.json({ error: "Invalid request body." }, { status: 400 });
   }
+  const { resume, transcript, gpa, major } = body ?? {};
 
   // Validate before rate limiting, so fixing a form mistake never uses up searches.
   const fieldErrors = validateProfile(resume, transcript);
   if (hasProfileErrors(fieldErrors)) {
     return NextResponse.json(
       { error: "Please check your resume and transcript below.", fieldErrors },
+      { status: 400 }
+    );
+  }
+  const factErrors = validateFactInputs(gpa, major);
+  if (factErrors.gpa || factErrors.major) {
+    return NextResponse.json(
+      { error: "Please check your GPA and major.", factErrors },
       { status: 400 }
     );
   }
@@ -57,11 +70,35 @@ export async function POST(req: Request) {
     );
   }
 
-  const profile = `Resume:\n${String(resume).trim()}\n\nTranscript:\n${String(transcript).trim()}`;
-
   try {
-    const matches = await matchScholarships(profile.slice(0, MAX_TEXT_LENGTH));
-    return NextResponse.json({ matches });
+    const result = await matchScholarships({
+      resume: asString(resume),
+      transcript: asString(transcript),
+      gpa: asString(gpa) || undefined,
+      major: asString(major) || undefined,
+    });
+
+    // GPA and major drive eligibility, so both are required to match.
+    if (result.missing.gpa || result.missing.major) {
+      const missingErrors: FactErrors = {};
+      if (result.missing.gpa) {
+        missingErrors.gpa = "We couldn't find a clear GPA in your resume or transcript. Please enter it.";
+      }
+      if (result.missing.major) {
+        missingErrors.major = "We couldn't find a clear major in your resume or transcript. Please enter it.";
+      }
+      return NextResponse.json(
+        {
+          error: "We need your GPA and major to find scholarships.",
+          needs: result.missing,
+          profile: result.profile,
+          factErrors: missingErrors,
+        },
+        { status: 422 }
+      );
+    }
+
+    return NextResponse.json({ profile: result.profile, matches: result.matches });
   } catch (err) {
     if (err instanceof MatchingConfigError) {
       console.error("Scholarship matching is not configured:", err.message);
