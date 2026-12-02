@@ -28,7 +28,8 @@ export class MatchingConfigError extends Error {}
 export class MatchingServiceError extends Error {
   constructor(
     message: string,
-    public userMessage: string
+    public userMessage: string,
+    public status?: number
   ) {
     super(message);
   }
@@ -38,6 +39,10 @@ const MAX_CANDIDATES = 150; // scholarships sent to the model per request
 const MAX_MATCHES = 20;
 const SUPABASE_TIMEOUT_MS = 15_000;
 const AI_TIMEOUT_MS = 50_000;
+const GEMINI_ATTEMPT_TIMEOUT_MS = 25_000;
+const GEMINI_RETRY_WINDOW_MS = 35_000; // don't start another model after this (route limit is 60s)
+// Other free-tier models to try when the main one is overloaded or rate-limited.
+const DEFAULT_GEMINI_FALLBACKS = ["gemini-3.6-flash", "gemini-3.5-flash-lite"];
 
 function env(...names: string[]): string | undefined {
   for (const name of names) {
@@ -75,12 +80,16 @@ function getConfig() {
         provider: "gemini",
         apiKey: geminiKey,
         model: env("GEMINI_MODEL") ?? "gemini-3.8-flash",
+        fallbackModels:
+          env("GEMINI_FALLBACK_MODELS")?.split(",").map((m) => m.trim()).filter(Boolean) ??
+          DEFAULT_GEMINI_FALLBACKS,
         baseUrl: (env("GEMINI_BASE_URL") ?? "https://generativelanguage.googleapis.com/v1beta").replace(/\/+$/, ""),
       }
     : {
         provider: "openai",
         apiKey: openaiKey!,
         model: env("OPENAI_MODEL") ?? "gpt-4o-mini",
+        fallbackModels: [],
         baseUrl: (env("OPENAI_BASE_URL") ?? "https://api.openai.com/v1").replace(/\/+$/, ""),
       };
 
@@ -96,6 +105,7 @@ interface AiConfig {
   provider: "gemini" | "openai";
   apiKey: string;
   model: string;
+  fallbackModels: string[];
   baseUrl: string;
 }
 
@@ -248,7 +258,13 @@ Rules:
 
 type RankedMatch = { id: number; match_score: number | null; reason: string };
 
-async function postJson(label: string, url: string, headers: Record<string, string>, body: unknown) {
+async function postJson(
+  label: string,
+  url: string,
+  headers: Record<string, string>,
+  body: unknown,
+  timeoutMs = AI_TIMEOUT_MS
+) {
   let res: Response;
   try {
     res = await fetch(url, {
@@ -256,7 +272,7 @@ async function postJson(label: string, url: string, headers: Record<string, stri
       headers: { "Content-Type": "application/json", ...headers },
       body: JSON.stringify(body),
       cache: "no-store",
-      signal: AbortSignal.timeout(AI_TIMEOUT_MS),
+      signal: AbortSignal.timeout(timeoutMs),
     });
   } catch (err) {
     const timedOut = err instanceof Error && err.name === "TimeoutError";
@@ -264,7 +280,8 @@ async function postJson(label: string, url: string, headers: Record<string, stri
       `${label} request failed: ${err instanceof Error ? err.message : err}`,
       timedOut
         ? "Matching took too long. Please try again."
-        : "Could not reach the AI matching service. Please try again later."
+        : "Could not reach the AI matching service. Please try again later.",
+      timedOut ? 504 : undefined
     );
   }
 
@@ -272,46 +289,75 @@ async function postJson(label: string, url: string, headers: Record<string, stri
     const text = (await res.text()).slice(0, 500);
     // 429 is either a rate limit (retry soon) or an exhausted quota / no credits.
     const outOfCredit = /insufficient_quota|billing|credit/i.test(text);
+    const busy = res.status === 503 || (res.status === 429 && !outOfCredit);
     throw new MatchingServiceError(
       `${label} returned ${res.status}: ${text}`,
-      res.status === 429 && !outOfCredit
-        ? "Too many searches right now. Please try again in a minute."
-        : "Scholarship matching is temporarily unavailable. Please try again later."
+      busy
+        ? "The AI matching service is very busy right now. Please try again in a minute."
+        : "Scholarship matching is temporarily unavailable. Please try again later.",
+      res.status
     );
   }
   return res.json();
 }
 
+// Overloaded (503), rate-limited (429), timed out (504), server error (500)
+// or unknown model (404): worth trying the next Gemini model.
+function shouldTryNextModel(err: unknown): boolean {
+  const status = err instanceof MatchingServiceError ? err.status : undefined;
+  return status === 503 || status === 429 || status === 504 || status === 500 || status === 404;
+}
+
+async function callGemini(ai: AiConfig, userPrompt: string): Promise<string> {
+  const models = [ai.model, ...ai.fallbackModels.filter((m) => m !== ai.model)];
+  const started = Date.now();
+  let lastError: unknown;
+
+  for (const model of models) {
+    if (lastError && Date.now() - started > GEMINI_RETRY_WINDOW_MS) break;
+    try {
+      const data = await postJson(
+        `Gemini ${model}`,
+        `${ai.baseUrl}/models/${encodeURIComponent(model)}:generateContent`,
+        { "x-goog-api-key": ai.apiKey },
+        {
+          systemInstruction: { parts: [{ text: SYSTEM_PROMPT }] },
+          contents: [{ role: "user", parts: [{ text: userPrompt }] }],
+          generationConfig: { responseMimeType: "application/json" },
+        },
+        GEMINI_ATTEMPT_TIMEOUT_MS
+      );
+
+      const blockReason = data?.promptFeedback?.blockReason;
+      if (blockReason) {
+        throw new MatchingServiceError(
+          `Gemini blocked the prompt: ${blockReason}`,
+          "The AI couldn't process this profile. Try removing unusual content and search again."
+        );
+      }
+      if (lastError) console.info(`Gemini fallback model ${model} answered.`);
+
+      const parts: unknown = data?.candidates?.[0]?.content?.parts;
+      // Skip "thought" parts; join the answer text.
+      return Array.isArray(parts)
+        ? parts
+            .filter((p) => p && typeof p === "object" && !(p as { thought?: boolean }).thought)
+            .map((p) => (p as { text?: unknown }).text)
+            .filter((t): t is string => typeof t === "string")
+            .join("")
+        : "";
+    } catch (err) {
+      lastError = err;
+      if (!shouldTryNextModel(err)) throw err;
+      console.warn(`Gemini model ${model} unavailable, trying the next one:`, err instanceof Error ? err.message.slice(0, 200) : err);
+    }
+  }
+  throw lastError;
+}
+
 // Returns the model's raw text reply (expected to be a JSON object).
 async function callModel(ai: AiConfig, userPrompt: string): Promise<string> {
-  if (ai.provider === "gemini") {
-    const data = await postJson(
-      "Gemini",
-      `${ai.baseUrl}/models/${encodeURIComponent(ai.model)}:generateContent`,
-      { "x-goog-api-key": ai.apiKey },
-      {
-        systemInstruction: { parts: [{ text: SYSTEM_PROMPT }] },
-        contents: [{ role: "user", parts: [{ text: userPrompt }] }],
-        generationConfig: { responseMimeType: "application/json" },
-      }
-    );
-    const blockReason = data?.promptFeedback?.blockReason;
-    if (blockReason) {
-      throw new MatchingServiceError(
-        `Gemini blocked the prompt: ${blockReason}`,
-        "The AI couldn't process this profile. Try removing unusual content and search again."
-      );
-    }
-    const parts: unknown = data?.candidates?.[0]?.content?.parts;
-    // Skip "thought" parts; join the answer text.
-    return Array.isArray(parts)
-      ? parts
-          .filter((p) => p && typeof p === "object" && !(p as { thought?: boolean }).thought)
-          .map((p) => (p as { text?: unknown }).text)
-          .filter((t): t is string => typeof t === "string")
-          .join("")
-      : "";
-  }
+  if (ai.provider === "gemini") return callGemini(ai, userPrompt);
 
   const data = await postJson(
     "OpenAI",

@@ -74,6 +74,7 @@ Add these environment variables (in Vercel: **Settings → Environment Variables
 | `SUPABASE_URL` | Your Supabase project URL, e.g. `https://xxxx.supabase.co` |
 | `SUPABASE_SECRET_KEY` | Supabase secret key (`sb_secret_...`, from **Project Settings → API Keys**). Server-only. Legacy projects can use `SUPABASE_SERVICE_ROLE_KEY` instead. |
 | `GEMINI_MODEL` / `OPENAI_MODEL` | Optional, default `gemini-3.8-flash` / `gpt-4o-mini` |
+| `GEMINI_FALLBACK_MODELS` | Optional, comma-separated models tried when the main one is overloaded (default `gemini-3.6-flash,gemini-3.5-flash-lite`) |
 | `SUPABASE_SCHOLARSHIPS_TABLE` | Optional, defaults to `scholarships` |
 
 ```bash
